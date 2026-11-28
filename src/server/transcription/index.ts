@@ -23,6 +23,11 @@ interface Stored {
   providers?: Record<string, { key?: string; model?: string }>
 }
 
+/** A string that is not empty, as read from the file; anything else is left out. */
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' && value ? value : undefined
+}
+
 export class Transcription {
   constructor(private readonly file = path.join(configDir, 'transcription.json')) {}
 
@@ -44,7 +49,7 @@ export class Transcription {
   async update(change: { key?: string | null; model?: string | null }): Promise<TranscriptionState> {
     const { stored, provider, saved } = await this.load()
     const next = { ...saved }
-    if (change.key === null) delete next.key
+    if (change.key === null) next.key = undefined
     else if (change.key !== undefined) {
       const key = change.key.trim()
       if (!key) throw new HttpError(400, 'The API key is empty')
@@ -53,8 +58,7 @@ export class Transcription {
     }
     if (change.model !== undefined) {
       const model = change.model?.trim()
-      if (model) next.model = model
-      else delete next.model
+      next.model = model || undefined
     }
     const providers = { ...stored.providers, [provider.id]: next }
     await writeJson(this.file, { ...stored, provider: provider.id, providers }, 0o600)
@@ -83,10 +87,7 @@ export class Transcription {
     const stored = await readJson<Stored>(this.file, {})
     const provider = providers.find((p) => p.id === stored.provider) ?? providers[0]!
     const raw = stored.providers?.[provider.id]
-    const saved: { key?: string; model?: string } = {
-      ...(typeof raw?.key === 'string' && raw.key && { key: raw.key }),
-      ...(typeof raw?.model === 'string' && raw.model && { model: raw.model }),
-    }
+    const saved = { key: text(raw?.key), model: text(raw?.model) }
     return { stored, provider, saved }
   }
 }

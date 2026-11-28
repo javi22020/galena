@@ -2,6 +2,7 @@ import { EditorState, type ChangeSpec, type Text } from '@codemirror/state'
 import { EditorView, type ViewUpdate } from '@codemirror/view'
 import { api } from './api'
 import { lineWrap, noteExtensions } from './codemirror'
+import { spaced } from './lib/utils'
 import type { PickedText } from './selection'
 import { addToChat, closeTab, editorHooks, onFsEvent, patchTab, showError, useStore, type FsEvent } from './store'
 
@@ -90,8 +91,7 @@ export class NoteEditor {
     if (id === null || id !== useStore.getState().active || !this.view.hasFocus || tabById(id)?.conflict) return false
     const { state } = this.view
     const { from, to } = state.selection.main
-    const glue = (char: string) => (char && !/\s/.test(char) ? ' ' : '')
-    const insert = glue(state.sliceDoc(Math.max(0, from - 1), from)) + text + glue(state.sliceDoc(to, to + 1))
+    const insert = spaced(state.sliceDoc(Math.max(0, from - 1), from), text, state.sliceDoc(to, to + 1))
     this.view.dispatch({
       changes: { from, to, insert },
       selection: { anchor: from + insert.length },

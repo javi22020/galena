@@ -15,7 +15,7 @@ import { create } from 'zustand'
 import { api } from './api'
 import { composerHooks, editorHooks, useStore } from './store'
 
-export type DictationStatus = 'idle' | 'starting' | 'recording' | 'paused' | 'transcribing' | 'failed'
+type DictationStatus = 'idle' | 'starting' | 'recording' | 'paused' | 'transcribing' | 'failed'
 /** Where the text of a dictation goes: the note on screen, or the agent's message box. */
 export type DictationTarget = 'note' | 'composer'
 
@@ -43,7 +43,8 @@ const SILENCE_MS = 400
 const TICK_MS = 100
 
 interface Piece {
-  audio: Blob
+  /** Dropped once transcribed: only a piece that failed needs it again. */
+  audio: Blob | null
   text?: string
   error?: string
   job?: Promise<void>
@@ -62,6 +63,8 @@ class Recording {
   private samples: Float32Array<ArrayBuffer>
   /** Set once discarded: whatever is still on its way is ignored. */
   private dropped = false
+  /** Cancels the transcriptions still on their way when the recording is discarded. */
+  private readonly requests = new AbortController()
 
   constructor(
     private readonly stream: MediaStream,
@@ -94,6 +97,8 @@ class Recording {
   resume(): void {
     this.lastTick = performance.now()
     this.recorder.resume()
+    // A click: the moment a browser lets a suspended context start.
+    void this.context.resume().catch(() => {})
   }
 
   /** Ends the recording and waits for every piece to be transcribed. */
@@ -114,6 +119,7 @@ class Recording {
 
   discard(): void {
     this.dropped = true
+    this.requests.abort()
     clearInterval(this.timer)
     if (this.recorder.state !== 'inactive') this.recorder.stop()
     this.release()
@@ -159,7 +165,10 @@ class Recording {
     if (this.recorder.state !== 'recording') return
     this.recordedMs += passed
     this.pieceMs += passed
-    this.quietMs = this.level() < SILENCE_LEVEL ? this.quietMs + passed : 0
+    // A context the browser keeps suspended hears nothing, which is not a
+    // pause: the piece then waits for its longest length to be cut.
+    const heard = this.context.state === 'running'
+    this.quietMs = heard && this.level() < SILENCE_LEVEL ? this.quietMs + passed : 0
     const elapsed = Math.floor(this.recordedMs / 1000)
     if (elapsed !== useDictation.getState().elapsed) useDictation.setState({ elapsed })
     if (this.pieceMs >= PIECE_MAX_MS || (this.pieceMs >= PIECE_MIN_MS && this.quietMs >= SILENCE_MS)) {
@@ -170,8 +179,11 @@ class Recording {
 
   private transcribe(piece: Piece): void {
     piece.error = undefined
-    piece.job = api.transcribe(piece.audio).then(
-      (text) => void (piece.text = text),
+    piece.job = api.transcribe(piece.audio!, this.requests.signal).then(
+      (text) => {
+        piece.text = text
+        piece.audio = null
+      },
       (error: unknown) => void (piece.error = error instanceof Error ? error.message : String(error)),
     )
   }
@@ -188,9 +200,13 @@ class Recording {
   }
 
   private release(): void {
-    for (const track of this.stream.getTracks()) track.stop()
-    void this.context.close().catch(() => {})
+    release(this.stream, this.context)
   }
+}
+
+function release(stream: MediaStream, context: AudioContext): void {
+  for (const track of stream.getTracks()) track.stop()
+  void context.close().catch(() => {})
 }
 
 let recording: Recording | null = null
@@ -211,21 +227,23 @@ export async function startDictation(target: DictationTarget): Promise<void> {
   const mimeType = FORMATS.find((format) => window.MediaRecorder?.isTypeSupported(format))
   if (!mimeType) return void toast.error('This browser cannot record audio in a format that can be transcribed')
   useDictation.setState({ status: 'starting', target, elapsed: 0, error: null })
+  // Made before asking for the microphone, while the click or key press that
+  // started the dictation still counts: Safari keeps a context made later
+  // suspended, and it would hear nothing.
+  const context = new AudioContext()
+  void context.resume().catch(() => {})
   let stream: MediaStream
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     })
   } catch (error) {
+    void context.close().catch(() => {})
     reset()
     return void toast.error(microphoneError(error))
   }
   // Closed or discarded while the browser asked for the microphone.
-  if (useDictation.getState().status !== 'starting') {
-    for (const track of stream.getTracks()) track.stop()
-    return
-  }
-  const context = new AudioContext()
+  if (useDictation.getState().status !== 'starting') return release(stream, context)
   const analyser = context.createAnalyser()
   analyser.fftSize = 2048
   context.createMediaStreamSource(stream).connect(analyser)
@@ -258,14 +276,21 @@ export async function retryDictation(): Promise<void> {
 /**
  * A press of the shortcut starts a dictation, and the next ends it and has it
  * transcribed. It is for the agent's message box if that has the focus, and
- * for the note on screen otherwise.
+ * for the note on screen otherwise. False when it does nothing, with nowhere
+ * for a dictation to go or one being transcribed: the keys are then left to
+ * the browser and the system.
  */
-export function toggleDictation(): void {
+export function toggleDictation(): boolean {
   const { status } = useDictation.getState()
-  if (status === 'idle') {
-    if (composerHooks.hasFocus()) void startDictation('composer')
-    else if (useStore.getState().active !== null) void startDictation('note')
-  } else if (status === 'recording' || status === 'paused') void stopDictation()
+  if (status === 'recording' || status === 'paused') {
+    void stopDictation()
+    return true
+  }
+  if (status !== 'idle') return false
+  if (composerHooks.hasFocus()) void startDictation('composer')
+  else if (useStore.getState().active !== null) void startDictation('note')
+  else return false
+  return true
 }
 
 /** Throws away the recording and anything still being transcribed. */

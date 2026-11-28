@@ -16,6 +16,7 @@ import type {
 import { createFolder, listFolders } from './folders'
 import { imageHeaders, MAX_IMAGE_SIZE, saveImage } from './images'
 import { listAgents } from './registry'
+import { Shortcuts } from './shortcuts'
 import { MAX_AUDIO_SIZE, Transcription } from './transcription'
 import { configDir, errorMessage, expandHome, hasCode, HttpError, readJson, writeJson } from './util'
 import { Workspace } from './workspace'
@@ -60,6 +61,8 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   const app = new Hono<{ Bindings: HttpBindings }>()
 
   app.onError((error, c) => {
+    // The browser gave up (a discarded dictation): there is no one to answer.
+    if (c.req.raw.signal.aborted) return new Response(null, { status: 499 })
     if (error instanceof HttpError) return c.json({ error: error.message }, error.status)
     if (hasCode(error, 'ENOENT')) return c.json({ error: 'Not found' }, 404)
     console.error(error)
@@ -225,6 +228,11 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
       return c.json({ text: await transcription.transcribe(audio, type, c.req.raw.signal) })
     },
   )
+
+  // Keyboard shortcuts the user changed; they hold for every vault.
+  const shortcuts = new Shortcuts()
+  app.get('/api/shortcuts', async (c) => c.json(await shortcuts.get()))
+  app.put('/api/shortcuts', async (c) => c.json(await shortcuts.set(await c.req.json())))
 
   app.get('/api/agents', async (c) => c.json(await listAgents()))
 

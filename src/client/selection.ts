@@ -1,11 +1,11 @@
-// "Add to chat" over selected text, and Mod-L to do the same from the
-// keyboard. The button is a CodeMirror tooltip derived from the editor state,
+// "Add to chat" over selected text, and its shortcut (Mod-L unless the user
+// changed it) to do the same from the keyboard. The button is a CodeMirror tooltip derived from the editor state,
 // as https://codemirror.net/examples/tooltip/ recommends: a state field holds
 // it and provides it to `showTooltip`.
 
 import { Prec, StateEffect, StateField, type EditorState, type Extension } from '@codemirror/state'
-import { EditorView, keymap, showTooltip, ViewPlugin, type Tooltip } from '@codemirror/view'
-import { ariaShortcut, codeMirrorKey, shortcutLabel } from './shortcuts'
+import { EditorView, showTooltip, ViewPlugin, type Tooltip } from '@codemirror/view'
+import { ariaShortcut, keysOf, matches, shortcutLabel } from './shortcuts'
 
 /** Text selected in a note, with the lines it spans (counted from 1). */
 export interface PickedText {
@@ -34,7 +34,7 @@ interface ButtonState {
 }
 
 /**
- * Adds a button over selected text and binds Mod-L. `add` gets the selection,
+ * Adds a button over selected text and catches its shortcut. `add` gets the selection,
  * or null to just go to the message box. The button shows only while the
  * editor has the focus (see the theme in codemirror.ts).
  */
@@ -65,7 +65,18 @@ export function addToChatButton(add: (picked: PickedText | null) => void): Exten
     return { destroy: () => window.removeEventListener('mouseup', onUp) }
   })
 
-  return [field, dragEnd, Prec.high(keymap.of([{ key: codeMirrorKey('addToChat'), run, preventDefault: true }]))]
+  // Read at each press rather than bound in a keymap, so that a change in
+  // Settings holds at once, and matched as the app's other shortcuts are.
+  const shortcut = EditorView.domEventHandlers({
+    keydown(event, view) {
+      const keys = keysOf('addToChat')
+      if (!keys || event.isComposing || !matches(event, keys)) return false
+      event.preventDefault()
+      return run(view)
+    },
+  })
+
+  return [field, dragEnd, Prec.high(shortcut)]
 }
 
 /** The button over the end of the selection the user moved, on the side away from the text. */
@@ -80,12 +91,17 @@ function tooltipFor(state: EditorState, run: (view: EditorView) => boolean): Too
       dom.className = 'cm-add-to-chat'
       const button = document.createElement('button')
       button.type = 'button'
-      button.setAttribute('aria-keyshortcuts', ariaShortcut('addToChat'))
+      const aria = ariaShortcut('addToChat')
+      if (aria) button.setAttribute('aria-keyshortcuts', aria)
       const label = document.createElement('span')
       label.textContent = 'Add to chat'
-      const key = document.createElement('kbd')
-      key.textContent = shortcutLabel('addToChat')
-      button.append(label, key)
+      button.append(label)
+      const keys = shortcutLabel('addToChat')
+      if (keys) {
+        const key = document.createElement('kbd')
+        key.textContent = keys
+        button.append(key)
+      }
       // Keeps the focus, and so the selection, in the editor.
       button.onmousedown = (event) => event.preventDefault()
       button.onclick = () => run(view)

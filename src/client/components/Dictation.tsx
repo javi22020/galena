@@ -17,7 +17,7 @@ import {
   useDictation,
   type DictationTarget,
 } from '../dictation'
-import { ariaShortcut, shortcutLabel, useShortcut } from '../shortcuts'
+import { useAriaShortcut, useShortcut, useShortcutLabel } from '../shortcuts'
 import { useStore } from '../store'
 
 // One microphone, in two places: in a corner of the editor for the note, and
@@ -57,7 +57,7 @@ export function NoteDictation() {
   useEffect(() => () => discardDictation(), [])
 
   // Wherever the focus is: into the message box if it has it, into the note otherwise.
-  useShortcut('dictate', toggleDictation, configured || status !== 'idle')
+  useShortcut('dictate', toggleDictation, { enabled: configured || status !== 'idle' })
 
   const active = status !== 'idle' && (target === 'note' || !agentShown)
   const shown = active || (configured && hasNote)
@@ -150,14 +150,16 @@ interface MicButtonProps {
 }
 
 function MicButton({ onStart, busy, disabled, className }: MicButtonProps) {
+  const keys = useShortcutLabel('dictate')
+  const aria = useAriaShortcut('dictate')
   const label = busy ? 'A dictation is under way' : 'Dictate'
   return (
     <Button
       type="button"
       variant="ghost"
       aria-label="Dictate"
-      aria-keyshortcuts={ariaShortcut('dictate')}
-      title={busy ? label : `${label} (${shortcutLabel('dictate')})`}
+      aria-keyshortcuts={aria}
+      title={busy || !keys ? label : `${label} (${keys})`}
       disabled={disabled || busy}
       onClick={onStart}
       // A click keeps the focus where it was: the text goes where the cursor is.
@@ -177,6 +179,9 @@ function Capsule({ place }: { place: Place }) {
   const elapsed = useDictation((s) => s.elapsed)
   const error = useDictation((s) => s.error)
   const inBox = place === 'composer'
+  const keys = useShortcutLabel('dictate')
+  const aria = useAriaShortcut('dictate')
+  const discard = <Action label="Discard" icon={<X />} onClick={discardDictation} />
 
   if (status === 'starting' || status === 'transcribing') {
     return (
@@ -185,7 +190,7 @@ function Capsule({ place }: { place: Place }) {
           <LoaderCircle className="size-4 shrink-0 animate-spin" />
           <span className="truncate">{status === 'starting' ? 'Opening the microphone…' : 'Transcribing…'}</span>
         </span>
-        <Action label="Discard" icon={<X />} onClick={discardDictation} />
+        {discard}
       </>
     )
   }
@@ -205,7 +210,7 @@ function Capsule({ place }: { place: Place }) {
           <span className="truncate">{error}</span>
         </span>
         <Action label="Retry" icon={<RotateCcw />} onClick={() => void retryDictation()} labelled />
-        <Action label="Discard" icon={<X />} onClick={discardDictation} />
+        {discard}
       </>
     )
   }
@@ -226,16 +231,16 @@ function Capsule({ place }: { place: Place }) {
       ) : (
         <Action label="Pause" icon={<Pause />} onClick={pauseDictation} />
       )}
-      <Action label="Discard" icon={<X />} onClick={discardDictation} />
+      {discard}
       <Action
         label="Insert"
-        title={`Transcribe and insert (${shortcutLabel('dictate')})`}
+        title={keys ? `Transcribe and insert (${keys})` : 'Transcribe and insert'}
         icon={<Check strokeWidth={2.6} />}
         onClick={() => void stopDictation()}
         primary
         // In the message box there is room for its name, and it tells it apart from Send.
         labelled={inBox}
-        shortcut
+        ariaKeys={aria}
       />
     </>
   )
@@ -250,17 +255,17 @@ interface ActionProps {
   primary?: boolean
   /** Shows the label beside the icon. */
   labelled?: boolean
-  /** Whether the dictation shortcut does the same. */
-  shortcut?: boolean
+  /** The shortcut that does the same, as `aria-keyshortcuts` wants it. */
+  ariaKeys?: string
 }
 
-function Action({ label, title, icon, onClick, primary, labelled, shortcut }: ActionProps) {
+function Action({ label, title, icon, onClick, primary, labelled, ariaKeys }: ActionProps) {
   return (
     <Button
       type="button"
       variant={primary ? 'default' : 'ghost'}
       aria-label={label}
-      aria-keyshortcuts={shortcut ? ariaShortcut('dictate') : undefined}
+      aria-keyshortcuts={ariaKeys}
       title={title ?? label}
       onClick={onClick}
       onMouseDown={(event) => event.preventDefault()}

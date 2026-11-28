@@ -9,8 +9,10 @@ import { codeFonts, textFonts } from '../../shared/fonts'
 import type { Settings as SettingsData, TranscriptionModel } from '../../shared/types'
 import { api } from '../api'
 import { saveSettings, showError, useStore } from '../store'
+import { shortcutIds } from '../shortcuts'
 import { ConfirmDialog, type Confirmation } from './ConfirmDialog'
 import { Modal } from './Modal'
+import { ShortcutInput } from './ShortcutInput'
 
 /** Agents, Git and editor preferences. */
 export function Settings() {
@@ -206,6 +208,15 @@ function SettingsBody() {
         </Field>
       </Section>
 
+      <Section
+        title="Keyboard shortcuts"
+        description="Click a shortcut and press the keys you want instead, or Escape to keep it. They hold in every vault."
+      >
+        {shortcutIds.map((id) => (
+          <ShortcutInput key={id} id={id} />
+        ))}
+      </Section>
+
       <ConfirmDialog
         request={confirmation}
         onClose={() => {
@@ -258,8 +269,9 @@ function TranscriptionSection() {
 
   // A picked model is listed even when the provider no longer offers it, so the choice shows.
   const picked = state.model
-  const missing = picked !== null && models !== null && !models.some((m) => m.id === picked)
-  const options = models && picked !== null && missing ? [{ id: picked, name: picked }, ...models] : models
+  const ids = models?.map((m) => m.id) ?? null
+  const missing = picked !== null && ids !== null && !ids.includes(picked)
+  const options = ids && missing ? [picked, ...ids] : ids
 
   return (
     <Section
@@ -267,71 +279,71 @@ function TranscriptionSection() {
       description={`Dictate into notes from a bar at the bottom of the editor, transcribed by ${state.providerName}. The API key is kept in Galena's folder in your user configuration, readable only by you, and never sent to the browser.`}
     >
       {configured ? (
-        <Field label={`${state.providerName} API key`}>
-          <Badge variant="secondary">Saved</Badge>
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => void apply({ key: null })}>
-            Remove
-          </Button>
-        </Field>
+        <>
+          <Field label={`${state.providerName} API key`}>
+            <Badge variant="secondary">Saved</Badge>
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => void apply({ key: null })}>
+              Remove
+            </Button>
+          </Field>
+          <Field label="Model">
+            {/* An empty value shows the placeholder: no model is picked for the user. */}
+            <Select value={picked ?? ''} disabled={!options?.length || busy} onValueChange={(model) => void apply({ model })}>
+              <SelectTrigger className="w-64 font-mono text-xs">
+                <SelectValue placeholder={options ? 'Pick a model' : 'Loading models…'} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {(options ?? []).map((id) => (
+                    <SelectItem key={id} value={id} className="font-mono text-xs">
+                      {id}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </Field>
+          {picked === null && !!ids?.length && (
+            <p className="text-[13px] text-muted-foreground">Pick a model to start dictating.</p>
+          )}
+          {missing && (
+            <p className="text-[13px] text-warning">
+              {state.providerName} no longer lists {picked}; pick one of the models it offers.
+            </p>
+          )}
+          {ids?.length === 0 && (
+            <p className="text-[13px] text-warning">
+              {state.providerName} lists no transcription model for this key, so there is none to dictate with.
+            </p>
+          )}
+        </>
       ) : (
-        <form onSubmit={(e) => void saveKey(e)} className="flex gap-2">
-          <Input
-            type="password"
-            className="min-w-0 flex-1 font-mono"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder={`${state.providerName} API key`}
-            autoComplete="off"
-            spellCheck={false}
-          />
-          <Button variant="outline" disabled={busy || !key.trim()}>
-            {busy ? 'Checking…' : 'Save'}
-          </Button>
-        </form>
-      )}
-      {!configured && (
-        <p className="text-[13px] text-muted-foreground">
-          <a
-            href={state.keyUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="text-brand underline decoration-1 underline-offset-3"
-          >
-            Get a {state.providerName} API key
-          </a>
-        </p>
-      )}
-      {configured && (
-        <Field label="Model">
-          {/* An empty value shows the placeholder: no model is picked for the user. */}
-          <Select value={picked ?? ''} disabled={!options?.length || busy} onValueChange={(model) => void apply({ model })}>
-            <SelectTrigger className="w-64 font-mono text-xs">
-              <SelectValue placeholder={options ? 'Pick a model' : 'Loading models…'} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {(options ?? []).map((model) => (
-                  <SelectItem key={model.id} value={model.id} className="font-mono text-xs">
-                    {model.id}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </Field>
-      )}
-      {configured && picked === null && !!models?.length && (
-        <p className="text-[13px] text-muted-foreground">Pick a model to start dictating.</p>
-      )}
-      {configured && missing && (
-        <p className="text-[13px] text-warning">
-          {state.providerName} no longer lists {picked}; pick one of the models it offers.
-        </p>
-      )}
-      {configured && models?.length === 0 && (
-        <p className="text-[13px] text-warning">
-          {state.providerName} lists no transcription model for this key, so there is none to dictate with.
-        </p>
+        <>
+          <form onSubmit={(e) => void saveKey(e)} className="flex gap-2">
+            <Input
+              type="password"
+              className="min-w-0 flex-1 font-mono"
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+              placeholder={`${state.providerName} API key`}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <Button variant="outline" disabled={busy || !key.trim()}>
+              {busy ? 'Checking…' : 'Save'}
+            </Button>
+          </form>
+          <p className="text-[13px] text-muted-foreground">
+            <a
+              href={state.keyUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-brand underline decoration-1 underline-offset-3"
+            >
+              Get a {state.providerName} API key
+            </a>
+          </p>
+        </>
       )}
     </Section>
   )

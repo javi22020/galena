@@ -9,7 +9,7 @@ import { noteName } from '../../shared/links'
 import type { LineMatch } from '../../shared/types'
 import { api } from '../api'
 import { NoteEditor } from '../editor'
-import { shortcutLabel } from '../shortcuts'
+import { useShortcutLabel } from '../shortcuts'
 import { closeTab, newNote, openNote, showError, useStore, type Tab } from '../store'
 import { NoteDictation, useDictationConfigured } from './Dictation'
 import { IconButton } from './IconButton'
@@ -29,6 +29,7 @@ export function Editor({ leading, trailing, inert }: EditorProps) {
   const active = useStore((s) => s.active)
   const tab = tabs.find((t) => t.id === active)
   const dictation = useDictationConfigured()
+  const paletteKeys = useShortcutLabel('palette')
   const scroller = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const editor = useRef<NoteEditor>(null)
@@ -155,9 +156,11 @@ export function Editor({ leading, trailing, inert }: EditorProps) {
           <p className="font-medium">No note is open</p>
           <p className="text-[13px] text-muted-foreground">
             Pick one in the explorer
-            <span className="pointer-coarse:hidden">
-              , or press <Kbd>{shortcutLabel('palette')}</Kbd> to search
-            </span>
+            {paletteKeys && (
+              <span className="pointer-coarse:hidden">
+                , or press <Kbd>{paletteKeys}</Kbd> to search
+              </span>
+            )}
             .
           </p>
         </motion.div>

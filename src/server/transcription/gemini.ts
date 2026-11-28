@@ -58,7 +58,7 @@ export const gemini: TranscriptionProvider = {
     let pageToken = ''
     do {
       const query = new URLSearchParams({ pageSize: '1000', ...(pageToken && { pageToken }) })
-      const page = await call<ModelList>(key, `models?${query}`, undefined, LIST_TIMEOUT_MS, signal)
+      const page = await call<ModelList>(key, `models?${query}`, undefined, { timeoutMs: LIST_TIMEOUT_MS, signal })
       for (const model of page.models ?? []) {
         // Names come as `models/<id>`. No field says what a model is for, so
         // the transcription ones are told by their id; of those, the live ones
@@ -73,13 +73,21 @@ export const gemini: TranscriptionProvider = {
   },
 
   async transcribe({ key, model, audio, mimeType, signal }: TranscriptionRequest) {
+    // A view of the audio, not a copy of it: a long recording is several MB.
+    const data = Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength).toString('base64')
     const body = {
       model,
-      input: [{ type: 'audio', mime_type: mimeType, data: Buffer.from(audio).toString('base64') }],
+      input: [{ type: 'audio', mime_type: mimeType, data }],
       // Nothing is kept on Google's side for later retrieval.
       store: false,
     }
-    const interaction = await call<Interaction>(key, 'interactions', body, TRANSCRIBE_TIMEOUT_MS, signal)
+    // Not idempotent: a request that may have reached Gemini is not sent again,
+    // as it would be transcribed, and paid for, twice.
+    const interaction = await call<Interaction>(key, 'interactions', body, {
+      timeoutMs: TRANSCRIBE_TIMEOUT_MS,
+      signal,
+      idempotent: false,
+    })
     return transcript(interaction)
   },
 }
@@ -97,19 +105,51 @@ export function transcript(interaction: Interaction): string {
     .trim()
 }
 
+interface CallOptions {
+  timeoutMs: number
+  signal?: AbortSignal
+  /**
+   * Whether sending it twice does no harm. A request that is not may be sent
+   * again only when it surely never reached the API: it was turned away with
+   * a status that says nothing was done, or the connection was never made.
+   */
+  idempotent?: boolean
+}
+
+/**
+ * Errors of Node's `fetch` (undici, in `error.cause.code`) raised before the
+ * request went out, so it is safe to send it again.
+ */
+const NOT_SENT = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+])
+
+/** Whether a `fetch` that threw surely never sent its request. */
+export function neverSent(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined
+  const code = cause instanceof Error && 'code' in cause ? cause.code : undefined
+  return typeof code === 'string' && NOT_SENT.has(code)
+}
+
 /**
  * A request to the API: a GET without a body, a POST with one. As Google's
  * troubleshooting guide says, 429, 408 and 5xx are tried again with a growing
  * wait; anything else the API turns down would fail the same way. A 429 is
  * not told apart by its body (rate limit or used-up quota), whose format the
- * docs contradict: Google's own message says which it is.
+ * docs contradict: Google's own message says which it is. A request that is
+ * not idempotent is not tried again after a timeout or a dropped connection,
+ * which it may have outlived on Google's side.
  */
 async function call<T>(
   key: string,
   path: string,
   body: unknown,
-  timeoutMs: number,
-  signal?: AbortSignal,
+  { timeoutMs, signal, idempotent = true }: CallOptions,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     const signals = [AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]
@@ -123,7 +163,7 @@ async function call<T>(
       })
     } catch (error) {
       if (signal?.aborted) throw error
-      if (attempt < ATTEMPTS) {
+      if (attempt < ATTEMPTS && (idempotent || neverSent(error))) {
         await sleep(backoff(attempt), undefined, { signal })
         continue
       }

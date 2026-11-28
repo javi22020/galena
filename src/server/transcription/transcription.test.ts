@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest'
 const scratch = await mkdtemp(path.join(tmpdir(), 'galena-transcription-'))
 vi.stubEnv('XDG_CONFIG_HOME', path.join(scratch, 'config'))
 const { createGalena } = await import('../app')
-const { gemini, httpError, transcript } = await import('./gemini')
+const { gemini, httpError, neverSent, transcript } = await import('./gemini')
 const { Transcription } = await import('.')
 
 const KEY = 'AIza-test-key'
@@ -134,6 +134,63 @@ test('a 429 that keeps coming is given up on after three tries, with Google\'s m
   } finally {
     vi.useRealTimers()
   }
+})
+
+/** What Node's `fetch` throws when the connection fails, with the code of why. */
+function fetchFailed(code: string): TypeError {
+  return new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code }) })
+}
+
+const timeout = () => new DOMException('The operation timed out.', 'TimeoutError')
+
+test('a transcription that timed out is not sent again, as Gemini may have done it', async () => {
+  fetchMock.mockRejectedValueOnce(timeout())
+  const result = gemini.transcribe({ key: KEY, model: 'm', audio: new Uint8Array([1]), mimeType: 'audio/ogg' })
+  await expect(result).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/too long/) })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test('nor is one whose connection dropped midway', async () => {
+  fetchMock.mockRejectedValueOnce(fetchFailed('ECONNRESET'))
+  const result = gemini.transcribe({ key: KEY, model: 'm', audio: new Uint8Array([1]), mimeType: 'audio/ogg' })
+  await expect(result).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/reach/) })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test('a transcription whose connection was never made is tried again', async () => {
+  vi.useFakeTimers()
+  try {
+    fetchMock.mockRejectedValueOnce(fetchFailed('ECONNREFUSED')).mockResolvedValueOnce(json(COMPLETED))
+    const result = gemini.transcribe({ key: KEY, model: 'm', audio: new Uint8Array([1]), mimeType: 'audio/ogg' })
+    await vi.runAllTimersAsync()
+    expect(await result).toBe('Hola, esto es una prueba.')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('listing the models, which is harmless to repeat, is tried again after a timeout', async () => {
+  vi.useFakeTimers()
+  try {
+    fetchMock.mockRejectedValueOnce(timeout()).mockResolvedValueOnce(json(MODELS))
+    const result = gemini.listModels(KEY)
+    await vi.runAllTimersAsync()
+    expect(await result).toHaveLength(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('only errors from before the request went out count as never sent', () => {
+  expect(neverSent(fetchFailed('ECONNREFUSED'))).toBe(true)
+  expect(neverSent(fetchFailed('ENOTFOUND'))).toBe(true)
+  expect(neverSent(fetchFailed('UND_ERR_CONNECT_TIMEOUT'))).toBe(true)
+  expect(neverSent(fetchFailed('ECONNRESET'))).toBe(false)
+  expect(neverSent(fetchFailed('UND_ERR_SOCKET'))).toBe(false)
+  expect(neverSent(timeout())).toBe(false)
+  expect(neverSent(new TypeError('fetch failed'))).toBe(false)
 })
 
 test('a rejected request is not tried again', async () => {

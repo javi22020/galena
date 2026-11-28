@@ -35,7 +35,7 @@ import { enterProps, outExpo } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import type { SessionMeta } from '../../shared/types'
 import { api } from '../api'
-import { shortcutLabel } from '../shortcuts'
+import { useShortcutLabel } from '../shortcuts'
 import { newChat, pickAgent, selectChat, showError, useStore } from '../store'
 import { Composer } from './Composer'
 import { ModelPicker, modelOption } from './ConfigOptions'
@@ -46,6 +46,7 @@ import { Transcript } from './Transcript'
 
 /** Chat with the selected agent: header, transcript, status and composer. */
 export function AgentPanel() {
+  const addKeys = useShortcutLabel('addToChat')
   const sessions = useStore((s) => s.sessions)
   const chatId = useStore((s) => s.chatId)
   const chat = useStore((s) => s.chat)
@@ -145,9 +146,11 @@ export function AgentPanel() {
                           <>
                             Ask the agent about your notes. Type @ to mention a note or folder, or select text
                             in a note{' '}
-                            <span className="pointer-coarse:hidden">
-                              and press <Kbd>{shortcutLabel('addToChat')}</Kbd>{' '}
-                            </span>
+                            {addKeys && (
+                              <span className="pointer-coarse:hidden">
+                                and press <Kbd>{addKeys}</Kbd>{' '}
+                              </span>
+                            )}
                             to add it.
                           </>
                         ) : (

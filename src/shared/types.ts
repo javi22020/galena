@@ -256,3 +256,21 @@ export interface TranscriptionModel {
   id: string
   name: string
 }
+
+/** The keys of a keyboard shortcut. */
+export interface ShortcutKeys {
+  /** ⌘ on a Mac, Ctrl elsewhere. */
+  mod?: boolean
+  /** Ctrl everywhere, where ⌘ is taken on a Mac (⌘Space is Spotlight). */
+  ctrl?: boolean
+  shift?: boolean
+  alt?: boolean
+  /** A lowercase letter, matched whatever the case; or a key by its `KeyboardEvent.code`, such as `Space`. */
+  key: string
+}
+
+/**
+ * The shortcuts the user changed, by id: their keys, or null for one turned
+ * off. The rest keep their default keys.
+ */
+export type ShortcutOverrides = Record<string, ShortcutKeys | null>

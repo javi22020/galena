@@ -5,7 +5,7 @@ import { AttachmentAction } from '@/components/ui/attachment'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { quick } from '@/lib/motion'
-import { cn } from '@/lib/utils'
+import { cn, spaced } from '@/lib/utils'
 import { noteName } from '../../shared/links'
 import { hasMention, mentionLabel, pruneMentions, rankMentions, removeMention } from '../../shared/mentions'
 import type { Entry, SessionMeta } from '../../shared/types'
@@ -63,13 +63,12 @@ export function Composer({ session }: { session: SessionMeta | undefined }) {
       return field && !field.disabled && !field.closest('[inert]') ? field : null
     }
     const hooks: typeof composerHooks = {
-      hasFocus: () => !!usable() && document.activeElement === input.current,
+      hasFocus: () => usable() === document.activeElement,
       insert: (spoken) => {
         const field = usable()
         if (!field) return false
         const { value, selectionStart: from, selectionEnd: to } = field
-        const glue = (char: string) => (char && !/\s/.test(char) ? ' ' : '')
-        const piece = glue(value.slice(Math.max(0, from - 1), from)) + spoken + glue(value.slice(to, to + 1))
+        const piece = spaced(value.slice(Math.max(0, from - 1), from), spoken, value.slice(to, to + 1))
         write(value.slice(0, from) + piece + value.slice(to))
         setMention(null)
         field.focus()
