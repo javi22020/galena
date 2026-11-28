@@ -66,11 +66,16 @@ const main = defineCommand({
     })
 
     const shutdown = async () => {
-      await galena.close()
+      try {
+        await galena.close()
+      } catch (error) {
+        fail(`Could not shut down cleanly: ${error instanceof Error ? error.message : String(error)}`)
+      }
       process.exit(0)
     }
-    process.once('SIGINT', shutdown)
-    process.once('SIGTERM', shutdown)
+    // Not awaited: it reports a failure itself, and exits.
+    process.once('SIGINT', () => void shutdown())
+    process.once('SIGTERM', () => void shutdown())
   },
 })
 
