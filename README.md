@@ -49,12 +49,14 @@ the Git already on your machine, if there is one.
   committed whole. `.galena/` stays out of the repository unless you say
   otherwise in Settings; its trash always does.
 - **Dictation.** With a Google AI Studio API key and one of Gemini's
-  transcription models picked in Settings, a bar at the bottom of the editor
-  records from the microphone (Ctrl+Shift+Space starts it, and pressed again
-  ends it), pauses without finishing, and on stop
+  transcription models picked in Settings, a microphone in the corner of the
+  editor and another beside the agent's Send button record from the
+  microphone (Ctrl+Shift+Space starts it, into the agent's message if that
+  has the focus, and pressed again ends it). While recording, the microphone
+  becomes a capsule that pauses without finishing, discards, or inserts: it
   transcribes with that model and types the text at the cursor, if the cursor
-  is still in the note the dictation started in; otherwise it goes to the
-  clipboard.
+  is still in the note the dictation started in, or in the agent's message;
+  otherwise it goes to the clipboard.
   Long recordings are sent in pieces of up to 30 minutes, cut at a pause, and
   transcribed while you keep talking.
 

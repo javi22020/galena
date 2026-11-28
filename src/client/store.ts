@@ -132,6 +132,14 @@ export const editorHooks: {
   insert: (text: string) => boolean
 } = { flush: async () => {}, insert: () => false }
 
+/** Lets the dictation reach the agent's message box, whose text lives in its component. */
+export const composerHooks: {
+  /** Whether the message box has the focus and takes text. */
+  hasFocus: () => boolean
+  /** Puts text at the message box's cursor; says whether the box was there, on screen, to take it. */
+  insert: (text: string) => boolean
+} = { hasFocus: () => false, insert: () => false }
+
 const fsListeners = new Set<(event: FsEvent) => void>()
 
 /** Subscribes to file changes in the vault; returns the unsubscribe function. */

@@ -1,8 +1,9 @@
-import { CircleAlert, LoaderCircle, Mic, Pause, Play, RotateCcw, Square, X } from 'lucide-react'
+import { Check, CircleAlert, LoaderCircle, Mic, Pause, Play, RotateCcw, X } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
-import { smooth } from '@/lib/motion'
+import { AGENT_OVERLAY, useMediaQuery } from '@/lib/layout'
+import { quick, smooth } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import {
   dictationLevel,
@@ -14,29 +15,52 @@ import {
   stopDictation,
   toggleDictation,
   useDictation,
-  type DictationStatus,
+  type DictationTarget,
 } from '../dictation'
 import { ariaShortcut, shortcutLabel, useShortcut } from '../shortcuts'
 import { useStore } from '../store'
 
+// One microphone, in two places: in a corner of the editor for the note, and
+// beside Send for the agent's message box. At rest it is a round button; a
+// recording turns it into a capsule with the same controls in both places.
+
+/** A key and a model for transcription are set. */
+export function useDictationConfigured(): boolean {
+  return useStore((s) => !!s.transcription?.configured && !!s.transcription.model)
+}
+
+/** Whether the agent panel is on screen, beside the editor or over it. */
+function useAgentShown(): boolean {
+  const overlay = useMediaQuery(AGENT_OVERLAY)
+  return useStore((s) => (overlay ? s.drawer === 'agent' : s.agentOpen))
+}
+
+/** Whether the dictation under way, if any, shows itself in this place. */
+export function useDictationHere(target: DictationTarget): boolean {
+  return useDictation((s) => s.status !== 'idle' && s.target === target)
+}
+
 /**
- * The dictation bar, floating at the bottom of the editor while a note is
- * open and a key and a model for transcription are set. Once a recording
- * starts it stays until the recording is delivered or discarded, even if the
- * note is closed or the settings change, so the recording is never lost.
+ * The editor's microphone, in its bottom corner while a note is open. It also
+ * shows a dictation for the agent's message box while the agent panel is
+ * closed, so that a recording is never out of sight until it is delivered or
+ * discarded.
  */
-export function Dictation() {
-  const configured = useStore((s) => !!s.transcription?.configured && !!s.transcription.model)
+export function NoteDictation() {
+  const configured = useDictationConfigured()
   const hasNote = useStore((s) => s.active !== null)
   const status = useDictation((s) => s.status)
+  const target = useDictation((s) => s.target)
+  const agentShown = useAgentShown()
 
   // Leaving the vault throws the recording away with the editor.
   useEffect(() => () => discardDictation(), [])
 
-  const shown = (configured && hasNote) || status !== 'idle'
+  // Wherever the focus is: into the message box if it has it, into the note otherwise.
+  useShortcut('dictate', toggleDictation, configured || status !== 'idle')
 
-  // Wherever the focus is, while the bar is there to show what it did.
-  useShortcut('dictate', toggleDictation, shown)
+  const active = status !== 'idle' && (target === 'note' || !agentShown)
+  const shown = active || (configured && hasNote)
 
   return (
     <AnimatePresence>
@@ -45,62 +69,143 @@ export function Dictation() {
           key="dictation"
           role="toolbar"
           aria-label="Dictation"
+          layout
           className={cn(
-            'absolute inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-10 mx-auto flex h-12 items-center gap-1 rounded-full border bg-popover/95 p-1.5 text-popover-foreground shadow-lg backdrop-blur-sm',
-            // Wide enough: a pill of its own size, in the middle. Narrow: the whole width, buttons as icons.
-            '@lg:inset-x-6 @lg:w-fit @lg:max-w-[calc(100%-3rem)]',
+            'absolute right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-10 flex h-12 max-w-[calc(100%-2rem)] items-center rounded-full border bg-popover/95 text-popover-foreground shadow-lg backdrop-blur-sm',
+            active ? 'p-1.5' : 'p-0.5',
           )}
-          initial={{ opacity: 0, y: 12, scale: 0.98 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 12, scale: 0.98 }}
+          initial={{ opacity: 0, scale: 0.9 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.9 }}
           transition={smooth}
+          style={{ borderRadius: 999 }}
         >
-          <Contents status={status} />
+          <Morph id={active ? 'capsule' : 'mic'}>
+            {active ? (
+              <Capsule place="note" />
+            ) : (
+              <MicButton
+                onStart={() => void startDictation('note')}
+                // One dictation at a time: the one for the message box is shown there.
+                busy={status !== 'idle'}
+                className="size-11"
+              />
+            )}
+          </Morph>
         </motion.div>
       )}
     </AnimatePresence>
   )
 }
 
-function Contents({ status }: { status: DictationStatus }) {
+/** The microphone beside Send. While it records, the message box's bottom row is the capsule. */
+export function ComposerMic({ disabled }: { disabled: boolean }) {
+  const configured = useDictationConfigured()
+  const busy = useDictation((s) => s.status !== 'idle')
+  if (!configured) return null
+  return (
+    <MicButton
+      onStart={() => void startDictation('composer')}
+      busy={busy}
+      disabled={disabled}
+      className="size-8 text-muted-foreground"
+    />
+  )
+}
+
+/** The capsule in the message box, in place of its bottom row. */
+export function ComposerDictation() {
+  return (
+    <Morph id="capsule" className="min-w-0 flex-1 rounded-full bg-muted p-0.5">
+      <Capsule place="composer" />
+    </Morph>
+  )
+}
+
+/** Fades one look into the other as the button grows into the capsule. */
+function Morph({ id, className, children }: { id: string; className?: string; children: ReactNode }) {
+  return (
+    <AnimatePresence mode="popLayout" initial={false}>
+      <motion.div
+        key={id}
+        layout="position"
+        className={cn('flex min-w-0 items-center', className)}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={quick}
+      >
+        {children}
+      </motion.div>
+    </AnimatePresence>
+  )
+}
+
+interface MicButtonProps {
+  onStart: () => void
+  /** Another dictation is under way. */
+  busy: boolean
+  disabled?: boolean
+  className?: string
+}
+
+function MicButton({ onStart, busy, disabled, className }: MicButtonProps) {
+  const label = busy ? 'A dictation is under way' : 'Dictate'
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      aria-label="Dictate"
+      aria-keyshortcuts={ariaShortcut('dictate')}
+      title={busy ? label : `${label} (${shortcutLabel('dictate')})`}
+      disabled={disabled || busy}
+      onClick={onStart}
+      // A click keeps the focus where it was: the text goes where the cursor is.
+      onMouseDown={(event) => event.preventDefault()}
+      className={cn('shrink-0 rounded-full p-0', className)}
+    >
+      <Mic />
+    </Button>
+  )
+}
+
+/** Where the capsule sits: the floating one in the editor, or the message box's bottom row. */
+type Place = 'note' | 'composer'
+
+function Capsule({ place }: { place: Place }) {
+  const status = useDictation((s) => s.status)
   const elapsed = useDictation((s) => s.elapsed)
   const error = useDictation((s) => s.error)
+  const inBox = place === 'composer'
 
-  if (status === 'idle') {
-    return (
-      <Action
-        label="Dictate"
-        icon={<Mic />}
-        onClick={() => void startDictation()}
-        shortcut
-        className="@max-lg:flex-1"
-      />
-    )
-  }
   if (status === 'starting' || status === 'transcribing') {
     return (
       <>
-        <span role="status" className="flex flex-1 items-center gap-2 px-2.5 text-[13px] text-muted-foreground">
-          <LoaderCircle className="size-4 animate-spin" />
-          {status === 'starting' ? 'Opening the microphone…' : 'Transcribing…'}
+        <span role="status" className="flex min-w-0 flex-1 items-center gap-2 px-2.5 text-[13px] text-muted-foreground">
+          <LoaderCircle className="size-4 shrink-0 animate-spin" />
+          <span className="truncate">{status === 'starting' ? 'Opening the microphone…' : 'Transcribing…'}</span>
         </span>
-        <Action label="Discard" icon={<X />} onClick={discardDictation} iconOnly />
+        <Action label="Discard" icon={<X />} onClick={discardDictation} />
       </>
     )
   }
+
   if (status === 'failed') {
     return (
       <>
         <span
           role="alert"
           title={error ?? undefined}
-          className="flex min-w-0 flex-1 items-center gap-2 px-2.5 text-[13px] text-destructive @lg:max-w-96"
+          className={cn(
+            'flex min-w-0 flex-1 items-center gap-2 px-2.5 text-[13px] text-destructive',
+            !inBox && 'max-w-80',
+          )}
         >
           <CircleAlert className="size-4 shrink-0" />
           <span className="truncate">{error}</span>
         </span>
-        <Action label="Retry" icon={<RotateCcw />} onClick={() => void retryDictation()} />
-        <Action label="Discard" icon={<X />} onClick={discardDictation} iconOnly />
+        <Action label="Retry" icon={<RotateCcw />} onClick={() => void retryDictation()} labelled />
+        <Action label="Discard" icon={<X />} onClick={discardDictation} />
       </>
     )
   }
@@ -108,9 +213,9 @@ function Contents({ status }: { status: DictationStatus }) {
   const paused = status === 'paused'
   return (
     <>
-      <span className="flex min-w-0 flex-1 items-center gap-2.5 pr-1 pl-3">
+      <span className={cn('flex min-w-0 items-center gap-2.5 pr-1 pl-2.5', inBox && 'flex-1')}>
         <RecordingDot paused={paused} />
-        <Waveform paused={paused} />
+        <Waveform paused={paused} className={inBox ? 'flex-1' : 'w-28 @lg:w-36'} />
         <span className="font-mono text-xs text-muted-foreground tabular-nums">{clock(elapsed)}</span>
         <span role="status" className="sr-only">
           {paused ? 'Paused' : 'Recording'}
@@ -121,48 +226,52 @@ function Contents({ status }: { status: DictationStatus }) {
       ) : (
         <Action label="Pause" icon={<Pause />} onClick={pauseDictation} />
       )}
+      <Action label="Discard" icon={<X />} onClick={discardDictation} />
       <Action
-        label="Transcribe"
-        icon={<Square className="fill-current" />}
+        label="Insert"
+        title={`Transcribe and insert (${shortcutLabel('dictate')})`}
+        icon={<Check strokeWidth={2.6} />}
         onClick={() => void stopDictation()}
-        variant="default"
+        primary
+        // In the message box there is room for its name, and it tells it apart from Send.
+        labelled={inBox}
         shortcut
       />
-      <Action label="Discard" icon={<X />} onClick={discardDictation} iconOnly />
     </>
   )
 }
 
 interface ActionProps {
   label: string
+  /** The tooltip, if other than the label. */
+  title?: string
   icon: ReactNode
   onClick: () => void
-  variant?: 'ghost' | 'default'
-  /** Always just the icon; the others show their label where there is room. */
-  iconOnly?: boolean
-  /** Whether the dictation shortcut does the same, to say so in its tooltip. */
+  primary?: boolean
+  /** Shows the label beside the icon. */
+  labelled?: boolean
+  /** Whether the dictation shortcut does the same. */
   shortcut?: boolean
-  className?: string
 }
 
-function Action({ label, icon, onClick, variant = 'ghost', iconOnly, shortcut, className }: ActionProps) {
+function Action({ label, title, icon, onClick, primary, labelled, shortcut }: ActionProps) {
   return (
     <Button
-      variant={variant}
+      type="button"
+      variant={primary ? 'default' : 'ghost'}
       aria-label={label}
       aria-keyshortcuts={shortcut ? ariaShortcut('dictate') : undefined}
-      title={shortcut ? `${label} (${shortcutLabel('dictate')})` : label}
+      title={title ?? label}
       onClick={onClick}
-      // A click keeps the focus where it was: whether the cursor is in the note decides where the text goes.
       onMouseDown={(event) => event.preventDefault()}
       className={cn(
         'h-9 shrink-0 rounded-full',
-        iconOnly ? 'w-9 px-0 text-muted-foreground' : '@max-lg:w-9 @max-lg:px-0 @lg:px-3.5',
-        className,
+        labelled ? 'px-3.5' : 'w-9 px-0',
+        !primary && 'text-muted-foreground',
       )}
     >
       {icon}
-      {!iconOnly && <span className="@max-lg:sr-only">{label}</span>}
+      {labelled && <span>{label}</span>}
     </Button>
   )
 }
@@ -185,17 +294,17 @@ function RecordingDot({ paused }: { paused: boolean }) {
   )
 }
 
-const BARS = 24
+const BARS = 40
 const SAMPLE_MS = 80
 /** The height of a bar in silence, as a share of the full one. */
 const MIN_BAR = 0.12
 
 /**
- * The microphone's loudness over the last couple of seconds, as a row of bars
- * that moves left. Drawn outside React, straight on the bars, as it changes
- * many times a second. Left out for anyone who prefers less motion.
+ * The microphone's loudness over the last few seconds, as a row of bars that
+ * moves left; as many show as fit. Drawn outside React, straight on the bars,
+ * as it changes many times a second. Left out for anyone who prefers less motion.
  */
-function Waveform({ paused }: { paused: boolean }) {
+function Waveform({ paused, className }: { paused: boolean; className?: string }) {
   const reduced = useReducedMotion()
   const row = useRef<HTMLSpanElement>(null)
   const levels = useRef<number[]>(Array(BARS).fill(0))
@@ -223,7 +332,12 @@ function Waveform({ paused }: { paused: boolean }) {
 
   if (reduced) return null
   return (
-    <span ref={row} aria-hidden className="flex h-6 min-w-0 flex-1 items-center gap-[3px] overflow-hidden @lg:w-36 @lg:flex-none">
+    // Newest on the right: the row is cut on the left when it does not all fit.
+    <span
+      ref={row}
+      aria-hidden
+      className={cn('flex h-6 min-w-0 items-center justify-end gap-[3px] overflow-hidden', className)}
+    >
       {Array.from({ length: BARS }, (_, i) => (
         <span
           key={i}

@@ -1,7 +1,8 @@
 // Voice dictation: records from the microphone and sends the audio to the
-// server to be transcribed. The text goes in at the cursor of the note that
-// was on screen when the recording started, or to the clipboard if that note
-// is no longer the one on screen.
+// server to be transcribed. A dictation is for a note or for the agent's
+// message box. For a note, the text goes in at the cursor of the note that
+// was on screen when the recording started; for the message box, at its
+// cursor. If that is no longer there, the text goes to the clipboard.
 //
 // A long recording is cut into pieces, since a transcription request takes
 // up to an hour of audio and silently drops the rest: after 25 minutes the
@@ -12,19 +13,23 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
 import { api } from './api'
-import { editorHooks, useStore } from './store'
+import { composerHooks, editorHooks, useStore } from './store'
 
 export type DictationStatus = 'idle' | 'starting' | 'recording' | 'paused' | 'transcribing' | 'failed'
+/** Where the text of a dictation goes: the note on screen, or the agent's message box. */
+export type DictationTarget = 'note' | 'composer'
 
 interface DictationState {
   status: DictationStatus
+  /** What the dictation under way is for; null while idle. */
+  target: DictationTarget | null
   /** Seconds recorded, pauses left out. */
   elapsed: number
   /** Why the transcription failed, while `status` is `failed`. */
   error: string | null
 }
 
-export const useDictation = create<DictationState>(() => ({ status: 'idle', elapsed: 0, error: null }))
+export const useDictation = create<DictationState>(() => ({ status: 'idle', target: null, elapsed: 0, error: null }))
 
 /** Formats the browser may record in, best first; all of them are accepted by the server. */
 const FORMATS = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm', 'audio/ogg']
@@ -63,7 +68,8 @@ class Recording {
     private readonly context: AudioContext,
     private readonly analyser: AnalyserNode,
     private readonly mimeType: string,
-    /** The tab whose note gets the text. */
+    private readonly target: DictationTarget,
+    /** The tab whose note gets the text, for a dictation into a note. */
     private readonly tab: number | null,
   ) {
     this.samples = new Float32Array(analyser.fftSize)
@@ -178,7 +184,7 @@ class Recording {
     const failed = this.pieces.find((piece) => piece.text === undefined)
     if (failed) return useDictation.setState({ status: 'failed', error: failed.error ?? 'The transcription failed' })
     reset()
-    await deliver(this.pieces.map((piece) => piece.text).filter(Boolean).join(' '), this.tab)
+    await deliver(this.pieces.map((piece) => piece.text).filter(Boolean).join(' '), this.target, this.tab)
   }
 
   private release(): void {
@@ -191,7 +197,7 @@ let recording: Recording | null = null
 
 function reset(): void {
   recording = null
-  useDictation.setState({ status: 'idle', elapsed: 0, error: null })
+  useDictation.setState({ status: 'idle', target: null, elapsed: 0, error: null })
 }
 
 /** How loud the microphone is right now, for drawing it; null when nothing is being recorded. */
@@ -200,11 +206,11 @@ export function dictationLevel(): number | null {
   return recording && (status === 'recording' || status === 'paused') ? recording.level() : null
 }
 
-export async function startDictation(): Promise<void> {
+export async function startDictation(target: DictationTarget): Promise<void> {
   if (useDictation.getState().status !== 'idle') return
   const mimeType = FORMATS.find((format) => window.MediaRecorder?.isTypeSupported(format))
   if (!mimeType) return void toast.error('This browser cannot record audio in a format that can be transcribed')
-  useDictation.setState({ status: 'starting', elapsed: 0, error: null })
+  useDictation.setState({ status: 'starting', target, elapsed: 0, error: null })
   let stream: MediaStream
   try {
     stream = await navigator.mediaDevices.getUserMedia({
@@ -223,7 +229,7 @@ export async function startDictation(): Promise<void> {
   const analyser = context.createAnalyser()
   analyser.fftSize = 2048
   context.createMediaStreamSource(stream).connect(analyser)
-  recording = new Recording(stream, context, analyser, mimeType, useStore.getState().active)
+  recording = new Recording(stream, context, analyser, mimeType, target, useStore.getState().active)
   useDictation.setState({ status: 'recording' })
 }
 
@@ -249,11 +255,17 @@ export async function retryDictation(): Promise<void> {
   if (useDictation.getState().status === 'failed') await recording?.retry()
 }
 
-/** A press of the shortcut starts a dictation, and the next ends it and has it transcribed. */
+/**
+ * A press of the shortcut starts a dictation, and the next ends it and has it
+ * transcribed. It is for the agent's message box if that has the focus, and
+ * for the note on screen otherwise.
+ */
 export function toggleDictation(): void {
   const { status } = useDictation.getState()
-  if (status === 'idle') void startDictation()
-  else if (status === 'recording' || status === 'paused') void stopDictation()
+  if (status === 'idle') {
+    if (composerHooks.hasFocus()) void startDictation('composer')
+    else if (useStore.getState().active !== null) void startDictation('note')
+  } else if (status === 'recording' || status === 'paused') void stopDictation()
 }
 
 /** Throws away the recording and anything still being transcribed. */
@@ -263,16 +275,21 @@ export function discardDictation(): void {
 }
 
 /**
- * Typed at the cursor if the note the recording started in is on screen and
- * the cursor is in it; to the clipboard otherwise.
+ * For a note: typed at the cursor if the note the recording started in is on
+ * screen and the cursor is in it. For the message box: typed at its cursor if
+ * the agent panel is open. To the clipboard otherwise.
  */
-async function deliver(text: string, tab: number | null): Promise<void> {
+async function deliver(text: string, target: DictationTarget, tab: number | null): Promise<void> {
   if (!text) return void toast('No speech was heard in the recording')
-  if (tab !== null && useStore.getState().active === tab && editorHooks.insert(text)) return
+  if (target === 'composer' && composerHooks.insert(text)) return
+  if (target === 'note' && tab !== null && useStore.getState().active === tab && editorHooks.insert(text)) return
   try {
     await navigator.clipboard.writeText(text)
     toast.success('The dictation was copied to the clipboard', {
-      description: 'To have it typed in a note instead, leave the cursor in the note while dictating.',
+      description:
+        target === 'note'
+          ? 'To have it typed in a note instead, leave the cursor in the note while dictating.'
+          : 'To have it typed in the message instead, keep the agent panel open while dictating.',
     })
   } catch {
     // Browsers may refuse to write to the clipboard without a click, so offer one.

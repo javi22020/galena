@@ -10,8 +10,9 @@ import { noteName } from '../../shared/links'
 import { hasMention, mentionLabel, pruneMentions, rankMentions, removeMention } from '../../shared/mentions'
 import type { Entry, SessionMeta } from '../../shared/types'
 import { api } from '../api'
-import { attach, editorHooks, setAttached, showError, startChat, useStore, type AttachedRef } from '../store'
+import { attach, composerHooks, editorHooks, setAttached, showError, startChat, useStore, type AttachedRef } from '../store'
 import { ConfigOptions } from './ConfigOptions'
+import { ComposerDictation, ComposerMic, useDictationHere } from './Dictation'
 import { ContextChip } from './Transcript'
 
 /** `@query` right before the caret. */
@@ -35,6 +36,7 @@ export function Composer({ session }: { session: SessionMeta | undefined }) {
   const [sending, setSending] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const running = session?.status === 'running'
+  const dictating = useDictationHere('composer')
   const activeNote = activePath !== undefined && activePath !== hidden ? activePath : undefined
 
   const candidates = mention ? rankMentions(entries, mention.query) : []
@@ -50,6 +52,39 @@ export function Composer({ session }: { session: SessionMeta | undefined }) {
     const kept = pruneMentions(value, useStore.getState().attached)
     if (kept !== useStore.getState().attached) setAttached(kept)
   }
+
+  // A dictation for the message box types its text at the cursor, with a space
+  // between it and the words around it, and leaves the cursor after it. Not
+  // while the agent panel is closed (inert), where the text would go unseen.
+  // (`write` reads nothing from the render, so the first one serves.)
+  useEffect(() => {
+    const usable = () => {
+      const field = input.current
+      return field && !field.disabled && !field.closest('[inert]') ? field : null
+    }
+    const hooks: typeof composerHooks = {
+      hasFocus: () => !!usable() && document.activeElement === input.current,
+      insert: (spoken) => {
+        const field = usable()
+        if (!field) return false
+        const { value, selectionStart: from, selectionEnd: to } = field
+        const glue = (char: string) => (char && !/\s/.test(char) ? ' ' : '')
+        const piece = glue(value.slice(Math.max(0, from - 1), from)) + spoken + glue(value.slice(to, to + 1))
+        write(value.slice(0, from) + piece + value.slice(to))
+        setMention(null)
+        field.focus()
+        const caret = from + piece.length
+        requestAnimationFrame(() => field.setSelectionRange(caret, caret))
+        return true
+      },
+    }
+    Object.assign(composerHooks, hooks)
+    return () => {
+      if (composerHooks.insert !== hooks.insert) return
+      composerHooks.hasFocus = () => false
+      composerHooks.insert = () => false
+    }
+  }, [])
 
   const onChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const { value, selectionStart } = event.target
@@ -193,19 +228,27 @@ export function Composer({ session }: { session: SessionMeta | undefined }) {
           stays at the end of the last line.
         */}
         <InputGroupAddon align="block-end" className="items-end gap-1">
-          {/* As tall as the button to send, as each option is with its margin, so they line up. */}
-          <div className={cn('flex h-8 min-w-0 flex-1 items-center', activePath !== undefined && 'min-w-20')}>
-            {activePath !== undefined && (
-              <OpenNote
-                path={activePath}
-                sent={activeNote !== undefined}
-                onToggle={() => setHidden(activeNote === undefined ? null : activePath)}
-              />
-            )}
-          </div>
-          <div className="flex min-w-0 flex-wrap justify-end gap-x-1 *:my-1">
-            {session && <ConfigOptions session={session} />}
-          </div>
+          {dictating ? (
+            // While dictating into the box, the row is the recording; only Stop stays, for a running agent.
+            <ComposerDictation />
+          ) : (
+            <>
+              {/* As tall as the button to send, as each option is with its margin, so they line up. */}
+              <div className={cn('flex h-8 min-w-0 flex-1 items-center', activePath !== undefined && 'min-w-20')}>
+                {activePath !== undefined && (
+                  <OpenNote
+                    path={activePath}
+                    sent={activeNote !== undefined}
+                    onToggle={() => setHidden(activeNote === undefined ? null : activePath)}
+                  />
+                )}
+              </div>
+              <div className="flex min-w-0 flex-wrap justify-end gap-x-1 *:my-1">
+                {session && <ConfigOptions session={session} />}
+              </div>
+              <ComposerMic disabled={disabled} />
+            </>
+          )}
           {running ? (
             <InputGroupButton
               aria-label="Stop"
@@ -216,15 +259,17 @@ export function Composer({ session }: { session: SessionMeta | undefined }) {
               <Square className="size-3 fill-current" />
             </InputGroupButton>
           ) : (
-            <InputGroupButton
-              type="submit"
-              aria-label="Send"
-              variant="default"
-              size="icon-sm"
-              disabled={!text.trim() || sending || disabled}
-            >
-              <ArrowUp strokeWidth={2.2} />
-            </InputGroupButton>
+            !dictating && (
+              <InputGroupButton
+                type="submit"
+                aria-label="Send"
+                variant="default"
+                size="icon-sm"
+                disabled={!text.trim() || sending || disabled}
+              >
+                <ArrowUp strokeWidth={2.2} />
+              </InputGroupButton>
+            )
           )}
         </InputGroupAddon>
       </InputGroup>
