@@ -11,17 +11,16 @@ import {
   type CompletionContext,
   type CompletionResult,
 } from '@codemirror/autocomplete'
-import { indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { yamlFrontmatter } from '@codemirror/lang-yaml'
-import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { defaultHighlightStyle, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { unifiedMergeView } from '@codemirror/merge'
 import { search, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorSelection, type Extension } from '@codemirror/state'
-import { EditorView, keymap, type ViewUpdate } from '@codemirror/view'
+import { EditorView, highlightSpecialChars, keymap, type ViewUpdate } from '@codemirror/view'
 import { classHighlighter, tags as t } from '@lezer/highlight'
-import { minimalSetup } from 'codemirror'
 import { noteName, parentOf } from '../shared/links'
 import { api } from './api'
 import { relativeUrl } from './images'
@@ -35,12 +34,24 @@ import { mathSyntax, noSetextHeadings, wikilinkSyntax } from './syntax'
 /** Holds `EditorView.lineWrapping` or nothing, depending on the settings. */
 export const lineWrap = new Compartment()
 
+/**
+ * CodeMirror's `minimalSetup` without `drawSelection`: the browser draws the
+ * selection and caret, so a selection colours the text itself instead of
+ * rectangles that fill the lines from edge to edge.
+ */
+const editorSetup: Extension = [
+  highlightSpecialChars(),
+  history(),
+  syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+  keymap.of([...defaultKeymap, ...historyKeymap]),
+]
+
 export function noteExtensions(
   onUpdate: (update: ViewUpdate) => void,
   onAddToChat: (picked: PickedText | null) => void,
 ): Extension {
   return [
-    minimalSetup,
+    editorSetup,
     yamlFrontmatter({ content: noteLanguage }),
     syntaxHighlighting(highlightStyle),
     // Code tokens get `tok-*` classes, coloured in styles.css.
@@ -106,7 +117,7 @@ const lineClick = EditorView.mouseSelectionStyle.of((view, start) => {
  */
 export function mergeExtensions(original: string, onUpdate: (update: ViewUpdate) => void): Extension {
   return [
-    minimalSetup,
+    editorSetup,
     yamlFrontmatter({ content: noteLanguage }),
     syntaxHighlighting(highlightStyle),
     syntaxHighlighting(classHighlighter),
@@ -255,9 +266,6 @@ const theme = EditorView.theme({
   // The room on the right is for the caret: at the end of a line that fills
   // the width, it would otherwise stick out and scroll the editor sideways.
   '.cm-line': { padding: '0 2px 0 0' },
-  '.cm-cursor': { borderLeft: '2px solid var(--brand)' },
-  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground':
-    { backgroundColor: 'var(--selection)' },
   '.cm-wikilink, .cm-link': link,
   '.cm-wikilink:hover, .cm-link:hover': { textDecorationThickness: '2px' },
   '.cm-list-prefix': { color: markup },
