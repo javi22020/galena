@@ -18,10 +18,19 @@ import {
   type Settings,
 } from '../shared/types'
 import { api, type GitBody } from './api'
-import { AGENT_OVERLAY } from './lib/layout'
+import { AGENT_OVERLAY, EXPLORER_OVERLAY, PANEL_SHARE, type Side } from './lib/layout'
 
-/** Where the window layout is kept; read here for whether the agent panel is open. */
-export const LAYOUT_KEY = 'galena.layout'
+/** Where the window layout is kept. */
+const LAYOUT_KEY = 'galena.layout'
+
+export interface Layout {
+  left: number
+  right: number
+  showLeft: boolean
+  showRight: boolean
+}
+
+const defaultLayout: Layout = { left: 264, right: 384, showLeft: true, showRight: true }
 
 /** An open note. The id stays the same when the note is renamed or moved. */
 export interface Tab {
@@ -72,8 +81,8 @@ interface State {
   chat: (ChatState & { seq: number }) | null
   /** Attachments of the message being written. */
   attached: readonly AttachedRef[]
-  /** The agent panel is open, where it fits beside the editor. */
-  agentOpen: boolean
+  /** Side panel widths and whether each is open beside the editor. */
+  layout: Layout
   /** The side panel laid over the editor, on windows too narrow for it to fit beside. */
   drawer: Drawer | null
   /** Bumped to move the focus to the message box. */
@@ -113,7 +122,7 @@ export const useStore = create<State>(() => ({
   settings: defaultSettings,
   agents: [],
   agentId: '',
-  agentOpen: readAgentOpen(),
+  layout: readLayout(),
   composerFocus: 0,
   ...emptyVault,
 }))
@@ -455,32 +464,80 @@ export function addToChat(ref?: AttachedRef): void {
   set(({ composerFocus }) => ({ ...showAgent(true), composerFocus: composerFocus + 1 }))
 }
 
+// Window layout
+
+/** A panel's width as shown beside the editor, between 200 and 720 pixels and within its share. */
+const fit = (side: Side, width: number) =>
+  Math.min(720, innerWidth * PANEL_SHARE[side], Math.max(200, width))
+
+function readLayout(): Layout {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}')
+    return {
+      left: typeof saved.left === 'number' ? saved.left : defaultLayout.left,
+      right: typeof saved.right === 'number' ? saved.right : defaultLayout.right,
+      showLeft: typeof saved.showLeft === 'boolean' ? saved.showLeft : defaultLayout.showLeft,
+      showRight: typeof saved.showRight === 'boolean' ? saved.showRight : defaultLayout.showRight,
+    }
+  } catch {
+    return defaultLayout
+  }
+}
+
+function patchLayout(patch: Partial<Layout>): Layout {
+  const current = get().layout
+  const next = { ...current, ...patch }
+  if (
+    next.left === current.left &&
+    next.right === current.right &&
+    next.showLeft === current.showLeft &&
+    next.showRight === current.showRight
+  ) {
+    return current
+  }
+  localStorage.setItem(LAYOUT_KEY, JSON.stringify(next))
+  return next
+}
+
+/** Resizes a side panel by `dx` pixels from its width on screen. */
+export function resizePanel(side: Side, dx: number): void {
+  const width = fit(side, fit(side, get().layout[side]) + dx)
+  set({ layout: patchLayout({ [side]: width }) })
+}
+
+/** Opens or closes the explorer: beside the editor where it fits, over it where it does not. */
+export function toggleExplorer(): void {
+  const { drawer, layout } = get()
+  if (matchMedia(EXPLORER_OVERLAY).matches) set({ drawer: drawer === 'explorer' ? null : 'explorer' })
+  else set({ layout: patchLayout({ showLeft: !layout.showLeft }) })
+}
+
 /** Opens or closes the agent panel: beside the editor where it fits, over it where it does not. */
 export function toggleAgent(): void {
-  const { drawer, agentOpen } = get()
-  set(showAgent(matchMedia(AGENT_OVERLAY).matches ? drawer !== 'agent' : !agentOpen))
+  const { drawer, layout } = get()
+  set(showAgent(matchMedia(AGENT_OVERLAY).matches ? drawer !== 'agent' : !layout.showRight))
 }
 
 function showAgent(show: boolean): Partial<State> {
-  if (!matchMedia(AGENT_OVERLAY).matches) return { agentOpen: show }
+  if (!matchMedia(AGENT_OVERLAY).matches) return { layout: patchLayout({ showRight: show }) }
   return { drawer: show ? 'agent' : null }
-}
-
-export function setAgentOpen(agentOpen: boolean): void {
-  set({ agentOpen })
 }
 
 export function setDrawer(drawer: Drawer | null): void {
   set({ drawer })
 }
 
-function readAgentOpen(): boolean {
-  try {
-    return JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}').showRight !== false
-  } catch {
-    return true
+// A panel laid over the editor that now fits beside it stays open there.
+matchMedia(EXPLORER_OVERLAY).addEventListener('change', (event) => {
+  if (!event.matches && get().drawer === 'explorer') {
+    set({ layout: patchLayout({ showLeft: true }), drawer: null })
   }
-}
+})
+matchMedia(AGENT_OVERLAY).addEventListener('change', (event) => {
+  if (!event.matches && get().drawer === 'agent') {
+    set({ layout: patchLayout({ showRight: true }), drawer: null })
+  }
+})
 
 function onChatMessage(message: ChatMessage): void {
   const { chatId, chat } = get()
