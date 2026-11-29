@@ -7,12 +7,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { AGENT_OVERLAY, EXPLORER_OVERLAY, useMediaQuery } from '@/lib/layout'
+import { AGENT_OVERLAY, EXPLORER_OVERLAY, PANEL_SHARE, useMediaQuery, type Side } from '@/lib/layout'
 import { smooth } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { codeFonts, textFonts } from '../../shared/fonts'
 import { useShortcut } from '../shortcuts'
-import { editorHooks, LAYOUT_KEY, setAgentOpen, setDrawer, setModal, toggleAgent, useStore } from '../store'
+import { editorHooks, resizePanel, setDrawer, setModal, toggleAgent, toggleExplorer, useStore } from '../store'
 import { toggleTheme, useTheme } from '../theme'
 import { AgentPanel } from './AgentPanel'
 import { Editor } from './Editor'
@@ -26,31 +26,6 @@ import { Settings } from './Settings'
 import { Sidebar } from './Sidebar'
 import { ThemeToggle } from './ThemeToggle'
 
-type Side = 'left' | 'right'
-
-interface Layout {
-  left: number
-  right: number
-  showLeft: boolean
-}
-
-const defaultLayout: Layout = { left: 264, right: 384, showLeft: true }
-
-function readLayout(): Layout {
-  try {
-    return { ...defaultLayout, ...JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') }
-  } catch {
-    return defaultLayout
-  }
-}
-
-/** The most of the window a panel beside the editor takes, so the editor is never squeezed. */
-const share: Record<Side, number> = { left: 0.33, right: 0.35 }
-
-/** A panel's width as shown beside the editor, between 200 and 720 pixels and within its share. */
-const fit = (side: Side, width: number) =>
-  Math.min(720, innerWidth * share[side], Math.max(200, width))
-
 /**
  * The main screen: sidebar, editor and agent panel side by side. A panel that
  * does not fit beside the editor is laid over it instead, and opened on demand.
@@ -58,38 +33,13 @@ const fit = (side: Side, width: number) =>
 export function Workspace() {
   const fontSize = useStore((s) => s.settings.editor.fontSize)
   const fonts = useStore((s) => s.settings.editor.fonts)
-  // The agent panel's state is in the store, which opens it to add a selection.
-  const showRight = useStore((s) => s.agentOpen)
+  const layout = useStore((s) => s.layout)
   const drawer = useStore((s) => s.drawer)
   const explorerOverlay = useMediaQuery(EXPLORER_OVERLAY)
   const agentOverlay = useMediaQuery(AGENT_OVERLAY)
-  const [layout, setLayout] = useState<Layout>(readLayout)
-  const update = (patch: Partial<Layout>) => setLayout((current) => ({ ...current, ...patch }))
-  // From the width on screen, which a narrower window may have cut below the one kept.
-  const resize = (side: Side, dx: number) =>
-    setLayout((current) => ({ ...current, [side]: fit(side, fit(side, current[side]) + dx) }))
 
   const explorerOpen = explorerOverlay ? drawer === 'explorer' : layout.showLeft
-  const agentShown = agentOverlay ? drawer === 'agent' : showRight
-  const toggleExplorer = () =>
-    explorerOverlay ? setDrawer(explorerOpen ? null : 'explorer') : update({ showLeft: !layout.showLeft })
-
-  useEffect(() => {
-    const { left, right, showLeft } = layout
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify({ left, right, showLeft, showRight }))
-  }, [layout, showRight])
-
-  // A panel laid over the editor that now fits beside it stays open there.
-  // Before painting, so that it is never drawn shut in between.
-  useLayoutEffect(() => {
-    if (drawer === 'explorer' && !explorerOverlay) {
-      update({ showLeft: true })
-      setDrawer(null)
-    } else if (drawer === 'agent' && !agentOverlay) {
-      setAgentOpen(true)
-      setDrawer(null)
-    }
-  }, [drawer, explorerOverlay, agentOverlay])
+  const agentShown = agentOverlay ? drawer === 'agent' : layout.showRight
 
   useShortcut('palette', () => setModal('palette'))
   useShortcut('save', () => void editorHooks.flush())
@@ -114,7 +64,7 @@ export function Workspace() {
         overlay={explorerOverlay}
         covered={drawer === 'agent'}
         width={layout.left}
-        onResize={(dx) => resize('left', dx)}
+        onResize={(dx) => resizePanel('left', dx)}
       >
         <Sidebar />
       </SidePanel>
@@ -153,7 +103,7 @@ export function Workspace() {
         overlay={agentOverlay}
         covered={drawer === 'explorer'}
         width={layout.right}
-        onResize={(dx) => resize('right', -dx)}
+        onResize={(dx) => resizePanel('right', -dx)}
       >
         <AgentPanel />
       </SidePanel>
@@ -223,11 +173,13 @@ function SidePanel({ side, open, overlay, covered, width, onResize, children }: 
   const resizer = !overlay && open && <Resizer onResize={onResize} />
   const shut = side === 'left' ? '-100%' : '100%'
   // Opening and closing slide; crossing from one layout to the other snaps,
-  // so the panel never shows part of itself on the way. The render that
-  // crosses moves it at once, and the next one takes the new layout as settled.
-  const [settled, setSettled] = useState(overlay)
-  const crossing = settled !== overlay
-  useLayoutEffect(() => setSettled(overlay), [overlay])
+  // so the panel never shows part of itself on the way. A move snaps when it
+  // crosses, and the next opening or closing slides again.
+  const [drawn, setDrawn] = useState({ overlay, open, crossing: false })
+  if (drawn.overlay !== overlay || drawn.open !== open) {
+    setDrawn({ overlay, open, crossing: drawn.overlay !== overlay })
+  }
+  const { crossing } = drawn
 
   // Like a dialog: the focus goes into the panel when it opens over the
   // editor, and back where it was when it closes. A layout effect, so that it
@@ -286,6 +238,9 @@ function SidePanel({ side, open, overlay, covered, width, onResize, children }: 
         initial={false}
         animate={overlay ? { width: 'auto', x: open ? 0 : shut } : { width: open ? 'auto' : 0, x: 0 }}
         transition={crossing ? { duration: 0 } : smooth}
+        // React lays out the new layout a frame before Motion moves the panel,
+        // so one that crosses shut stays hidden until it opens again.
+        style={crossing && !open ? { visibility: 'hidden' } : undefined}
         inert={!open || covered}
       >
         <div
@@ -295,7 +250,7 @@ function SidePanel({ side, open, overlay, covered, width, onResize, children }: 
             // Laid over the editor, the agent panel leaves a strip of it in sight.
             overlay && (side === 'left' ? 'w-[min(320px,85vw)]' : 'w-[min(420px,calc(100vw-24px))]'),
           )}
-          style={overlay ? undefined : { width, maxWidth: `${share[side] * 100}vw` }}
+          style={overlay ? undefined : { width, maxWidth: `${PANEL_SHARE[side] * 100}vw` }}
         >
           {children}
         </div>
