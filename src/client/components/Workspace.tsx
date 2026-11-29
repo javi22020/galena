@@ -173,11 +173,13 @@ function SidePanel({ side, open, overlay, covered, width, onResize, children }: 
   const resizer = !overlay && open && <Resizer onResize={onResize} />
   const shut = side === 'left' ? '-100%' : '100%'
   // Opening and closing slide; crossing from one layout to the other snaps,
-  // so the panel never shows part of itself on the way. The render that
-  // crosses moves it at once, and the next one takes the new layout as settled.
-  const [settled, setSettled] = useState(overlay)
-  const crossing = settled !== overlay
-  useLayoutEffect(() => setSettled(overlay), [overlay])
+  // so the panel never shows part of itself on the way. A move snaps when it
+  // crosses, and the next opening or closing slides again.
+  const [drawn, setDrawn] = useState({ overlay, open, crossing: false })
+  if (drawn.overlay !== overlay || drawn.open !== open) {
+    setDrawn({ overlay, open, crossing: drawn.overlay !== overlay })
+  }
+  const { crossing } = drawn
 
   // Like a dialog: the focus goes into the panel when it opens over the
   // editor, and back where it was when it closes. A layout effect, so that it
@@ -236,6 +238,9 @@ function SidePanel({ side, open, overlay, covered, width, onResize, children }: 
         initial={false}
         animate={overlay ? { width: 'auto', x: open ? 0 : shut } : { width: open ? 'auto' : 0, x: 0 }}
         transition={crossing ? { duration: 0 } : smooth}
+        // React lays out the new layout a frame before Motion moves the panel,
+        // so one that crosses shut stays hidden until it opens again.
+        style={crossing && !open ? { visibility: 'hidden' } : undefined}
         inert={!open || covered}
       >
         <div
