@@ -16,6 +16,8 @@ import type {
 import { createFolder, listFolders } from './folders'
 import { imageHeaders, MAX_IMAGE_SIZE, saveImage } from './images'
 import { listAgents } from './registry'
+import { Shortcuts } from './shortcuts'
+import { MAX_AUDIO_SIZE, Transcription } from './transcription'
 import { configDir, errorMessage, expandHome, hasCode, HttpError, readJson, writeJson } from './util'
 import { Workspace } from './workspace'
 
@@ -59,6 +61,8 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   const app = new Hono<{ Bindings: HttpBindings }>()
 
   app.onError((error, c) => {
+    // The browser gave up (a discarded dictation): there is no one to answer.
+    if (c.req.raw.signal.aborted) return new Response(null, { status: 499 })
     if (error instanceof HttpError) return c.json({ error: error.message }, error.status)
     if (hasCode(error, 'ENOENT')) return c.json({ error: 'Not found' }, 404)
     console.error(error)
@@ -198,6 +202,38 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
 
   app.get('/api/settings', (c) => c.json(current().settings))
   app.put('/api/settings', async (c) => c.json(await current().saveSettings(await c.req.json())))
+  // Dictation. The key goes in and is never sent back; the audio is the body, as it is.
+
+  const transcription = new Transcription()
+  app.get('/api/transcription', async (c) => c.json(await transcription.state()))
+  app.put('/api/transcription', async (c) => {
+    const body = (await c.req.json()) as Record<string, unknown>
+    const change: { key?: string | null; model?: string | null } = {}
+    if (body.key === null || typeof body.key === 'string') change.key = body.key
+    if (body.model === null || typeof body.model === 'string') change.model = body.model
+    return c.json(await transcription.update(change))
+  })
+  app.get('/api/transcription/models', async (c) => c.json(await transcription.models()))
+  app.post(
+    '/api/transcribe',
+    bodyLimit({
+      maxSize: MAX_AUDIO_SIZE,
+      onError: () => {
+        throw new HttpError(413, `Recordings can be ${MAX_AUDIO_SIZE / 1024 / 1024} MB at most`)
+      },
+    }),
+    async (c) => {
+      const audio = new Uint8Array(await c.req.arrayBuffer())
+      const type = c.req.header('content-type') ?? ''
+      return c.json({ text: await transcription.transcribe(audio, type, c.req.raw.signal) })
+    },
+  )
+
+  // Keyboard shortcuts the user changed; they hold for every vault.
+  const shortcuts = new Shortcuts()
+  app.get('/api/shortcuts', async (c) => c.json(await shortcuts.get()))
+  app.put('/api/shortcuts', async (c) => c.json(await shortcuts.set(await c.req.json())))
+
   app.get('/api/agents', async (c) => c.json(await listAgents()))
 
   // Git

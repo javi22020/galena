@@ -15,6 +15,9 @@ import type {
   SessionDetail,
   SessionMeta,
   Settings,
+  ShortcutOverrides,
+  TranscriptionModel,
+  TranscriptionState,
 } from '../shared/types'
 
 export class ApiError extends Error {
@@ -27,12 +30,13 @@ export class ApiError extends Error {
 }
 
 /** A file in the body is sent as it is; anything else as JSON. */
-async function request<T = void>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T = void>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const json = body !== undefined && !(body instanceof Blob)
   const response = await fetch(`/api/${path}`, {
     method,
     headers: json ? { 'content-type': 'application/json' } : undefined,
     body: json ? JSON.stringify(body) : (body as Blob | undefined),
+    signal,
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw new ApiError(response.status, data.error ?? response.statusText)
@@ -77,6 +81,22 @@ export const api = {
   settings: () => request<Settings>('GET', 'settings'),
   saveSettings: (settings: Settings) => request<Settings>('PUT', 'settings', settings),
   agents: () => request<AgentInfo[]>('GET', 'agents'),
+
+  shortcuts: () => request<ShortcutOverrides>('GET', 'shortcuts'),
+  /** All the changes at once: a shortcut left out goes back to its default keys. */
+  setShortcuts: (overrides: ShortcutOverrides) => request<ShortcutOverrides>('PUT', 'shortcuts', overrides),
+
+  transcription: () => request<TranscriptionState>('GET', 'transcription'),
+  /** A new key is checked before it is stored; null removes the key or unsets the model. */
+  setTranscription: (change: { key?: string | null; model?: string | null }) =>
+    request<TranscriptionState>('PUT', 'transcription', change),
+  transcriptionModels: () => request<TranscriptionModel[]>('GET', 'transcription/models'),
+  /**
+   * The recording goes as it is, with its media type. Aborting closes the
+   * connection, and the server stops waiting on the provider and trying again.
+   */
+  transcribe: (audio: Blob, signal?: AbortSignal) =>
+    request<{ text: string }>('POST', 'transcribe', audio, signal).then((result) => result.text),
 
   gitDiff: (path: string) => request<GitDiff>('GET', `git/diff?${query({ path })}`),
   /** Where the browser loads a changed image from, as it was in the last commit or as it is now. */

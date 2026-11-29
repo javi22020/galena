@@ -236,3 +236,41 @@ export type ServerEvent =
   | { type: 'session'; meta: SessionMeta }
   | { type: 'session-deleted'; id: string }
   | { type: 'chat'; sessionId: string; seq: number; event: ChatEvent }
+
+/** Voice dictation, as the browser sees it: the API key itself never leaves the server. */
+export interface TranscriptionState {
+  /** Id of the provider in use. */
+  provider: string
+  /** Its display name. */
+  providerName: string
+  /** Where to get an API key for it. */
+  keyUrl: string
+  /** The model the user picked; dictation needs one. */
+  model: string | null
+  /** A key is stored for the provider. */
+  configured: boolean
+}
+
+/** A model the provider offers for transcription. */
+export interface TranscriptionModel {
+  id: string
+  name: string
+}
+
+/** The keys of a keyboard shortcut. */
+export interface ShortcutKeys {
+  /** ⌘ on a Mac, Ctrl elsewhere. */
+  mod?: boolean
+  /** Ctrl everywhere, where ⌘ is taken on a Mac (⌘Space is Spotlight). */
+  ctrl?: boolean
+  shift?: boolean
+  alt?: boolean
+  /** A lowercase letter, matched whatever the case; or a key by its `KeyboardEvent.code`, such as `Space`. */
+  key: string
+}
+
+/**
+ * The shortcuts the user changed, by id: their keys, or null for one turned
+ * off. The rest keep their default keys.
+ */
+export type ShortcutOverrides = Record<string, ShortcutKeys | null>

@@ -2,7 +2,7 @@ import { ChevronsUpDown, FolderPlus, GitBranch, Plus, RefreshCw, Search } from '
 import { useMemo, useRef, useState } from 'react'
 import { Kbd } from '@/components/ui/kbd'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { shortcutLabel } from '../shortcuts'
+import { useShortcutLabel } from '../shortcuts'
 import { refreshGit, setModal, useStore } from '../store'
 import { Explorer, type ExplorerHandle } from './Explorer'
 import { GitPanel } from './GitPanel'
@@ -11,6 +11,7 @@ import { Logo } from './Logo'
 
 /** The left column: the vault, search, and the notes or their Git changes. */
 export function Sidebar() {
+  const paletteKeys = useShortcutLabel('palette')
   const vault = useStore((s) => s.vault)
   const entries = useStore((s) => s.entries)
   const notes = useMemo(() => entries.filter((entry) => entry.type === 'file').length, [entries])
@@ -41,7 +42,7 @@ export function Sidebar() {
       >
         <Search className="size-[15px]" />
         <span className="flex-1 text-left">Search notes…</span>
-        <Kbd className="pointer-coarse:hidden">{shortcutLabel('palette')}</Kbd>
+        {paletteKeys && <Kbd className="pointer-coarse:hidden">{paletteKeys}</Kbd>}
       </button>
 
       <div className="-mb-1 flex shrink-0 items-center pt-1">
