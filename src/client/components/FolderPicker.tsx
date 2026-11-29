@@ -1,6 +1,6 @@
 import { ChevronRight, CornerLeftUp, Folder, HardDrive, LoaderCircle } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type SubmitEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { collapse, quick } from '@/lib/motion'
@@ -73,7 +73,7 @@ function FolderPickerBody(props: FolderPickerProps) {
     ;(list.current?.querySelector('button') ?? last.current)?.focus()
   }, [listing])
 
-  const onSubmit = (event: FormEvent) => {
+  const onSubmit = (event: SubmitEvent) => {
     event.preventDefault()
     void go(draft.trim() || undefined)
   }
@@ -87,7 +87,7 @@ function FolderPickerBody(props: FolderPickerProps) {
     }
   }
 
-  const onCreate = async (event: FormEvent) => {
+  const onCreate = async (event: SubmitEvent) => {
     event.preventDefault()
     if (props.mode !== 'create' || !listing || creating) return
     setCreating(true)

@@ -8,7 +8,7 @@ import {
   RefreshCw,
   Undo2,
 } from 'lucide-react'
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode, type SubmitEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   ContextMenu,
@@ -259,7 +259,7 @@ function RemoteForm() {
   const busy = useStore((s) => s.gitBusy)
   const [url, setUrl] = useState('')
 
-  const add = async (event: FormEvent) => {
+  const add = async (event: SubmitEvent) => {
     event.preventDefault()
     if (url.trim() && (await runGit('remote', { url }))) setUrl('')
   }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode, type SubmitEvent } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -55,7 +55,7 @@ function SettingsBody() {
     })
   }
 
-  const addCustom = (event: FormEvent) => {
+  const addCustom = (event: SubmitEvent) => {
     event.preventDefault()
     if (!custom.id.trim() || !custom.command.trim()) return
     setCommand(custom.id.trim(), custom.command)
@@ -262,7 +262,7 @@ function TranscriptionSection() {
     }
   }
 
-  const saveKey = async (event: FormEvent) => {
+  const saveKey = async (event: SubmitEvent) => {
     event.preventDefault()
     if (key.trim() && (await apply({ key }))) setKey('')
   }
