@@ -32,7 +32,7 @@ export function useDictationConfigured(): boolean {
 /** Whether the agent panel is on screen, beside the editor or over it. */
 function useAgentShown(): boolean {
   const overlay = useMediaQuery(AGENT_OVERLAY)
-  return useStore((s) => (overlay ? s.drawer === 'agent' : s.agentOpen))
+  return useStore((s) => (overlay ? s.drawer === 'agent' : s.layout.showRight))
 }
 
 /** Whether the dictation under way, if any, shows itself in this place. */
