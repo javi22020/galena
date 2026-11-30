@@ -36,7 +36,7 @@ import { cn } from '@/lib/utils'
 import type { SessionMeta } from '../../shared/types'
 import { api } from '../api'
 import { useShortcutLabel } from '../shortcuts'
-import { newChat, pickAgent, selectChat, showError, useStore } from '../store'
+import { newChat, pickAgent, selectChat, setModal, showError, useStore } from '../store'
 import { Composer } from './Composer'
 import { ModelPicker, modelOption } from './ConfigOptions'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -174,22 +174,25 @@ function Conversation({ session, chatId, running, hasAgents }: ConversationProps
             <Transcript chat={chat} sessionId={chatId} running={running} />
             {!chat.items.length && (
               <MessageScrollerItem className="m-auto">
-                <Hint>
-                  {hasAgents ? (
-                    <>
-                      Ask the agent about your notes. Type @ to mention a note or folder, or select text
-                      in a note{' '}
-                      {addKeys && (
-                        <span className="pointer-coarse:hidden">
-                          and press <Kbd>{addKeys}</Kbd>{' '}
-                        </span>
-                      )}
-                      to add it.
-                    </>
-                  ) : (
-                    'No agent is enabled. Add one in Settings.'
-                  )}
-                </Hint>
+                {hasAgents ? (
+                  <Hint>
+                    Ask the agent about your notes. Type @ to mention a note or folder, or select text in a
+                    note{' '}
+                    {addKeys && (
+                      <span className="pointer-coarse:hidden">
+                        and press <Kbd>{addKeys}</Kbd>{' '}
+                      </span>
+                    )}
+                    to add it.
+                  </Hint>
+                ) : (
+                  <div role="status" className="flex flex-col items-center gap-3">
+                    <Hint>No agent is set up yet. Choose one in Settings to start chatting.</Hint>
+                    <Button variant="outline" size="sm" onClick={() => setModal('settings')}>
+                      Open settings
+                    </Button>
+                  </div>
+                )}
               </MessageScrollerItem>
             )}
             {session && <Status session={session} />}

@@ -53,7 +53,7 @@ export interface Settings {
 }
 
 export const defaultSettings: Settings = {
-  agents: { 'claude-acp': {}, 'codex-acp': {} },
+  agents: {},
   editor: { fontSize: 15, lineWrap: true, fonts: { heading: 'geist', text: 'geist', code: 'geist-mono' } },
   git: { excludeGalena: true, parentRepo: false },
 }
