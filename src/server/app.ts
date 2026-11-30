@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { upgradeWebSocket, type HttpBindings } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { WSContext } from 'hono/ws'
 import type {
@@ -14,7 +14,7 @@ import type {
   ServerEvent,
 } from '../shared/types'
 import { createFolder, listFolders } from './folders'
-import { imageHeaders, MAX_IMAGE_SIZE, saveImage } from './images'
+import { imageHeaders, imageType, MAX_IMAGE_SIZE, saveImage } from './images'
 import { listAgents } from './registry'
 import { Shortcuts } from './shortcuts'
 import { MAX_AUDIO_SIZE, Transcription } from './transcription'
@@ -35,12 +35,34 @@ export interface Galena {
 
 const RECENTS_FILE = path.join(configDir, 'recents.json')
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
+// Far above any note anyone writes, yet the most one request can make the server hold in memory.
+const MAX_JSON_SIZE = 32 * 1024 * 1024
+// These take their body as it is, with limits of their own.
+const RAW_BODY_ROUTES = new Set(['/api/image', '/api/transcribe'])
+
+/** Runs one task at a time, in the order they came, whether or not an earlier one failed. */
+function serial() {
+  let tail: Promise<unknown> = Promise.resolve()
+  return <T>(task: () => Promise<T>): Promise<T> => {
+    const run = tail.then(task)
+    tail = run.catch(() => {})
+    return run
+  }
+}
 
 export async function createGalena(options: GalenaOptions): Promise<Galena> {
   const sockets = new Set<WSContext>()
   const broadcast = (event: ServerEvent) => {
     const data = JSON.stringify(event)
-    for (const socket of sockets) socket.send(data)
+    for (const socket of sockets) {
+      // A socket that is closing, or that fails, must not keep the others from the event.
+      if (socket.readyState !== 1) continue
+      try {
+        socket.send(data)
+      } catch {
+        sockets.delete(socket)
+      }
+    }
   }
 
   let workspace: Workspace | null = null
@@ -48,25 +70,57 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
     if (!workspace) throw new HttpError(409, 'No vault is open')
     return workspace
   }
-  const openVault = async (dir: string) => {
-    const next = await Workspace.open(dir, broadcast)
-    await workspace?.close()
-    workspace = next
-    const recents = await readJson<string[]>(RECENTS_FILE, [])
-    const { root } = next.vault
-    await writeJson(RECENTS_FILE, [root, ...recents.filter((r) => r !== root)].slice(0, 10))
+  const exclusively = serial()
+  const recentsExclusively = serial()
+  const closeWorkspace = async () => {
+    const old = workspace
+    workspace = null
+    await old?.close()
   }
+  // The list is a convenience: an unreadable file starts it over instead of
+  // keeping every vault from opening.
+  const readRecents = async () => {
+    try {
+      const recents = await readJson<unknown>(RECENTS_FILE, [])
+      return Array.isArray(recents) ? recents.filter((r): r is string => typeof r === 'string') : []
+    } catch (error) {
+      console.error('Could not read the recent vaults:', error)
+      return []
+    }
+  }
+  // The old workspace goes first: it may be the same vault, and the new one
+  // must find there what the old one saved while closing. If the new one does
+  // not open, none is: the user stays where vaults are chosen and tries again.
+  const openVault = (dir: string) =>
+    exclusively(async () => {
+      await closeWorkspace()
+      workspace = await Workspace.open(dir, broadcast)
+      const { root } = workspace.vault
+      await recentsExclusively(async () => {
+        const recents = await readRecents()
+        await writeJson(RECENTS_FILE, [root, ...recents.filter((r) => r !== root)].slice(0, 10))
+      })
+    })
   if (options.vault) await openVault(options.vault)
 
   const app = new Hono<{ Bindings: HttpBindings }>()
 
+  // Nor may other sites embed what answers, or tell from it what is in the vault.
+  // Only `frame-ancestors`: a fuller policy could break the app.
+  const harden = (response: Response): Response => {
+    response.headers.set('cross-origin-resource-policy', 'same-origin')
+    response.headers.set('x-frame-options', 'DENY')
+    response.headers.set('content-security-policy', response.headers.get('content-security-policy') ?? "frame-ancestors 'none'")
+    return response
+  }
+
   app.onError((error, c) => {
     // The browser gave up (a discarded dictation): there is no one to answer.
-    if (c.req.raw.signal.aborted) return new Response(null, { status: 499 })
-    if (error instanceof HttpError) return c.json({ error: error.message }, error.status)
-    if (hasCode(error, 'ENOENT')) return c.json({ error: 'Not found' }, 404)
+    if (c.req.raw.signal.aborted) return harden(new Response(null, { status: 499 }))
+    if (error instanceof HttpError) return harden(c.json({ error: error.message }, error.status))
+    if (hasCode(error, 'ENOENT')) return harden(c.json({ error: 'Not found' }, 404))
     console.error(error)
-    return c.json({ error: errorMessage(error) }, 500)
+    return harden(c.json({ error: errorMessage(error) }, 500))
   })
 
   // The server is only meant for this machine's browser, and it has no login.
@@ -76,14 +130,23 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   // plain reads may come without it, as other sites cannot see their
   // responses; a WebSocket handshake is a GET too, but its socket could be read.
   app.use(async function guard(c, next) {
-    const host = c.req.header('host') ?? ''
+    const host = (c.req.header('host') ?? '').toLowerCase()
     if (!LOOPBACK.has(host.replace(/:\d+$/, ''))) throw new HttpError(403, 'Forbidden host')
     const origin = c.req.header('origin')
     const read = (c.req.method === 'GET' || c.req.method === 'HEAD') && !c.req.header('upgrade')
     if (origin ? origin !== `http://${host}` : !read) throw new HttpError(403, 'Forbidden origin')
     await next()
-    // Nor may other sites embed what a read answers with, or tell from it what is in the vault.
-    c.res.headers.set('cross-origin-resource-policy', 'same-origin')
+    harden(c.res)
+  })
+
+  app.use('/api/*', (c, next) => {
+    if (RAW_BODY_ROUTES.has(c.req.path)) return next()
+    return bodyLimit({
+      maxSize: MAX_JSON_SIZE,
+      onError: () => {
+        throw new HttpError(413, `Requests can be ${MAX_JSON_SIZE / 1024 / 1024} MB at most`)
+      },
+    })(c, next)
   })
 
   app.get(
@@ -98,19 +161,19 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
 
   app.get('/api/state', async (c) => {
     const vault = workspace && { path: workspace.vault.root, name: workspace.vault.name }
-    const state: AppState = { vault, recents: await readJson<string[]>(RECENTS_FILE, []) }
+    const state: AppState = { vault, recents: await readRecents() }
     return c.json(state)
   })
 
   app.post('/api/vault', async (c) => {
-    const body = await c.req.json()
+    const body = await jsonBody(c)
     await openVault(expandHome(text(body.path, 'path')))
     return c.json({})
   })
 
   // A new vault is a new, empty folder, opened right away.
   app.post('/api/vault/new', async (c) => {
-    const body = await c.req.json()
+    const body = await jsonBody(c)
     await openVault(await createFolder(text(body.parent, 'parent'), text(body.name, 'name')))
     return c.json({})
   })
@@ -118,11 +181,13 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   // Only the entry in the list goes: the folder and its notes stay where they are.
   app.delete('/api/recents', async (c) => {
     const gone = text(c.req.query('path'), 'path')
-    const recents = await readJson<string[]>(RECENTS_FILE, [])
-    await writeJson(
-      RECENTS_FILE,
-      recents.filter((r) => r !== gone),
-    )
+    await recentsExclusively(async () => {
+      const recents = await readRecents()
+      await writeJson(
+        RECENTS_FILE,
+        recents.filter((r) => r !== gone),
+      )
+    })
     return c.json({})
   })
 
@@ -138,20 +203,20 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   })
 
   app.put('/api/file', async (c) => {
-    const body = await c.req.json()
+    const body = await jsonBody(c)
     await current().vault.write(text(body.path, 'path'), text(body.content, 'content', true))
     return c.json({})
   })
 
   app.post('/api/file', async (c) => {
-    const body = await c.req.json()
+    const body = await jsonBody(c)
     const type: NewEntryType = body.type === 'dir' ? 'dir' : 'file'
     await current().vault.create(text(body.path, 'path'), type)
     return c.json({})
   })
 
   app.post('/api/move', async (c) => {
-    const body = await c.req.json()
+    const body = await jsonBody(c)
     await current().vault.move(text(body.from, 'from'), text(body.to, 'to'))
     return c.json({})
   })
@@ -179,8 +244,11 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
       },
     }),
     async (c) => {
+      const name = c.req.query('name') ?? ''
+      // Before the image is read: a body that will be refused need not be held.
+      if (!imageType(name)) throw new HttpError(415, 'Only PNG, JPEG, GIF, WEBP and SVG images can be added')
       const bytes = new Uint8Array(await c.req.arrayBuffer())
-      return c.json({ path: await saveImage(current().vault, c.req.query('name') ?? '', bytes) })
+      return c.json({ path: await saveImage(current().vault, name, bytes) })
     },
   )
 
@@ -201,13 +269,13 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   // Settings and agents
 
   app.get('/api/settings', (c) => c.json(current().settings))
-  app.put('/api/settings', async (c) => c.json(await current().saveSettings(await c.req.json())))
+  app.put('/api/settings', async (c) => c.json(await current().saveSettings(await jsonBody(c))))
   // Dictation. The key goes in and is never sent back; the audio is the body, as it is.
 
   const transcription = new Transcription()
   app.get('/api/transcription', async (c) => c.json(await transcription.state()))
   app.put('/api/transcription', async (c) => {
-    const body = (await c.req.json()) as Record<string, unknown>
+    const body = await jsonBody(c)
     const change: { key?: string | null; model?: string | null } = {}
     if (body.key === null || typeof body.key === 'string') change.key = body.key
     if (body.model === null || typeof body.model === 'string') change.model = body.model
@@ -232,7 +300,7 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   // Keyboard shortcuts the user changed; they hold for every vault.
   const shortcuts = new Shortcuts()
   app.get('/api/shortcuts', async (c) => c.json(await shortcuts.get()))
-  app.put('/api/shortcuts', async (c) => c.json(await shortcuts.set(await c.req.json())))
+  app.put('/api/shortcuts', async (c) => c.json(await shortcuts.set(await jsonBody(c))))
 
   app.get('/api/agents', async (c) => c.json(await listAgents()))
 
@@ -256,7 +324,7 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   // Every action answers with the status it leaves.
   app.post('/api/git/:action', async (c) => {
     const { git } = current()
-    const body = (await c.req.json().catch(() => null)) ?? {}
+    const body = await jsonBody(c, true)
     const message = typeof body.message === 'string' ? body.message : ''
     const actions: Record<GitAction, () => Promise<GitStatus>> = {
       // Not a GET: looking again can write `.git/info/exclude`, and it tells
@@ -287,7 +355,7 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
 
   // A new chat is the agent's draft: an existing one is reused, never duplicated.
   app.post('/api/sessions', async (c) => {
-    const body = await c.req.json()
+    const body = await jsonBody(c)
     return c.json(current().sessions.draft(text(body.agentId, 'agentId')).meta)
   })
 
@@ -309,7 +377,7 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   })
 
   app.post('/api/sessions/:id/config', async (c) => {
-    const body = await c.req.json()
+    const body = await jsonBody(c)
     const value: unknown = body.value
     if (typeof value !== 'string' && typeof value !== 'boolean') throw new HttpError(400, 'Missing "value"')
     await current().sessions.get(c.req.param('id')).setConfig(text(body.configId, 'configId'), value)
@@ -317,7 +385,7 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   })
 
   app.post('/api/sessions/:id/prompt', async (c) => {
-    const body = await c.req.json()
+    const body = await jsonBody(c)
     const activeNote = body.activeNote === undefined ? undefined : text(body.activeNote, 'activeNote')
     await current()
       .sessions.get(c.req.param('id'))
@@ -331,14 +399,14 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   })
 
   app.post('/api/sessions/:id/permission', async (c) => {
-    const body = await c.req.json()
+    const body = await jsonBody(c)
     const optionId = typeof body.optionId === 'string' ? body.optionId : null
     current().sessions.get(c.req.param('id')).answerPermission(text(body.requestId, 'requestId'), optionId)
     return c.json({})
   })
 
   app.post('/api/sessions/:id/authenticate', async (c) => {
-    const body = await c.req.json()
+    const body = await jsonBody(c)
     await current().sessions.get(c.req.param('id')).authenticate(text(body.methodId, 'methodId'))
     return c.json({})
   })
@@ -353,12 +421,11 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
     app,
     async close() {
       for (const socket of sockets) socket.close()
-      await workspace?.close()
+      await exclusively(closeWorkspace)
     },
   }
 }
 
-/** Validates a string taken from a request. */
 /** The attachments of a prompt, checked one by one; paths are checked against the vault later. */
 function contextRefs(value: unknown): ContextRef[] {
   if (value === undefined) return []
@@ -378,6 +445,26 @@ function contextRefs(value: unknown): ContextRef[] {
   })
 }
 
+/**
+ * The JSON object a request carries. Anything else is the caller's mistake:
+ * `optional` lets a request without a body stand for an empty one.
+ */
+async function jsonBody(c: Context, optional = false): Promise<Record<string, unknown>> {
+  const raw = await c.req.text()
+  if (optional && !raw.trim()) return {}
+  let body: unknown
+  try {
+    body = JSON.parse(raw)
+  } catch {
+    throw new HttpError(400, 'The request is not valid JSON')
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new HttpError(400, 'The request must be a JSON object')
+  }
+  return body as Record<string, unknown>
+}
+
+/** Validates a string taken from a request. */
 function text(value: unknown, name: string, allowEmpty = false): string {
   if (typeof value !== 'string' || (!allowEmpty && !value)) {
     throw new HttpError(400, `Missing "${name}"`)
