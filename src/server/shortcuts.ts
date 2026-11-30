@@ -16,12 +16,21 @@ export class Shortcuts {
 
   /** What is stored, leaving out anything that is not a shortcut. */
   async get(): Promise<ShortcutOverrides> {
-    const stored = await readJson<unknown>(this.file, {})
-    try {
-      return parseOverrides(stored)
-    } catch {
+    // Preferences that cannot be read must not keep the app from loading.
+    const stored = await readJson<unknown>(this.file, {}).catch((error) => {
+      console.error(`Could not read ${this.file}:`, error)
       return {}
+    })
+    if (!isRecord(stored)) return {}
+    const overrides: ShortcutOverrides = {}
+    for (const [id, keys] of Object.entries(stored).slice(0, MAX_SHORTCUTS)) {
+      try {
+        Object.assign(overrides, parseOverrides({ [id]: keys }))
+      } catch {
+        // one entry that is not a shortcut must not take the others with it
+      }
     }
+    return overrides
   }
 
   /** Replaces every change with these. */

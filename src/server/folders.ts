@@ -2,7 +2,7 @@ import { mkdir, opendir, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { FolderListing } from '../shared/types'
-import { errorMessage, expandHome, hasCode, HttpError } from './util'
+import { errorMessage, expandHome, hasCode, HttpError, isPortableName } from './util'
 
 const WINDOWS = process.platform === 'win32'
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
@@ -49,7 +49,7 @@ export async function listFolders(dir?: string): Promise<FolderListing> {
  */
 export async function createFolder(parent: string, name: string): Promise<string> {
   const clean = name.trim()
-  if (!clean || clean === '.' || clean === '..' || /[\\/]/.test(clean)) {
+  if (!clean || clean === '.' || clean === '..' || /[\\/]/.test(clean) || !isPortableName(clean)) {
     throw new HttpError(400, `Not a valid folder name: ${name}`)
   }
   const dir = path.join(path.resolve(expandHome(parent)), clean)
