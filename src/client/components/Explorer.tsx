@@ -1,7 +1,6 @@
 import { ChevronRight, File, FileImage } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
-  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -56,7 +55,8 @@ export interface ExplorerHandle {
 export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
   const entries = useStore((s) => s.entries)
   const activePath = useStore((s) => s.tabs.find((t) => t.id === s.active)?.path)
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
+  // Starts with the note being edited visible in the tree.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(activePath ? ancestors(activePath) : []))
   const [draft, setDraft] = useState<Draft | null>(null)
   /** The entry the context menu is for; null is the empty area (the vault root). */
   const [target, setTarget] = useState<Entry | null>(null)
@@ -72,10 +72,12 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
       return next
     })
 
-  // Keep the note being edited visible in the tree.
-  useEffect(() => {
+  // Keep the note being edited visible in the tree when it changes.
+  const [shownPath, setShownPath] = useState(activePath)
+  if (activePath !== shownPath) {
+    setShownPath(activePath)
     if (activePath) expand(ancestors(activePath))
-  }, [activePath])
+  }
 
   const startCreate = (parent: string, type: NewEntryType) => {
     if (parent) expand([...ancestors(parent), parent])
@@ -84,11 +86,14 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
 
   useImperativeHandle(ref, () => ({ create: (type) => startCreate('', type) }))
 
-  const commit = async (name: string) => {
+  /** Resolves to false when the field should stay open, with what was typed, so the name can be fixed. */
+  const commit = async (name: string): Promise<boolean> => {
     const current = draft
-    setDraft(null)
     name = name.trim()
-    if (!current || !name) return
+    if (!current || !name) {
+      setDraft(null)
+      return true
+    }
     try {
       if ('rename' in current) {
         const { path, type } = current.rename
@@ -99,7 +104,11 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
       }
     } catch (error) {
       showError(error)
+      nameInput.current?.focus()
+      return false
     }
+    setDraft((now) => (now === current ? null : now))
+    return true
   }
 
   const remove = (entry: Entry) =>
@@ -107,7 +116,7 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
       title: `Delete "${noteName(entry.path)}"?`,
       description: `The ${DELETED[entry.type]} moved to .galena/trash.`,
       action: 'Delete',
-      run: () => removePath(entry.path).catch(showError),
+      run: () => void removePath(entry.path).catch(showError),
     })
 
   const onDrop = (event: DragEvent, folder: string) => {
@@ -116,7 +125,7 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
     const from = event.dataTransfer.getData('text/galena-path')
     // A folder cannot be moved into itself.
     if (!from || folder === from || folder.startsWith(`${from}/`)) return
-    movePath(from, join(folder, from.slice(from.lastIndexOf('/') + 1))).catch(showError)
+    void movePath(from, join(folder, from.slice(from.lastIndexOf('/') + 1))).catch(showError)
   }
 
   // Runs before the menu opens, so its items act on the row under the pointer.
@@ -245,8 +254,8 @@ interface NameInputProps {
   ref: Ref<HTMLInputElement>
   depth: number
   initial: string
-  /** Called once with the typed name, or with an empty string when cancelled. */
-  onDone: (name: string) => void
+  /** Called with the typed name, or with an empty string when cancelled; resolves to false to keep the field open. */
+  onDone: (name: string) => Promise<boolean>
 }
 
 function NameInput({ ref, depth, initial, onDone }: NameInputProps) {
@@ -255,7 +264,9 @@ function NameInput({ ref, depth, initial, onDone }: NameInputProps) {
   const finish = (name: string) => {
     if (done.current) return
     done.current = true
-    onDone(name)
+    void onDone(name).then((closed) => {
+      if (!closed) done.current = false
+    })
   }
   return (
     <div className="flex h-[30px] items-center pr-1" style={indent(depth)}>
@@ -269,6 +280,7 @@ function NameInput({ ref, depth, initial, onDone }: NameInputProps) {
         onFocus={(e) => e.target.select()}
         onBlur={(e) => finish(e.target.value)}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
           if (e.key === 'Enter') e.currentTarget.blur()
           if (e.key === 'Escape') {
             // Only the renaming stops, not the explorer laid over the editor.

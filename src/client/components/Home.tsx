@@ -110,7 +110,7 @@ export function Home() {
                       <button
                         data-open
                         disabled={busy}
-                        onClick={() => open(recent)}
+                        onClick={() => void open(recent)}
                         className="flex min-w-0 flex-1 flex-col text-left leading-snug outline-none after:absolute after:inset-0"
                       >
                         <span className="truncate font-medium">{name}</span>
@@ -141,7 +141,7 @@ export function Home() {
         </motion.p>
       </motion.div>
 
-      <FolderPicker mode="open" onPick={open} />
+      <FolderPicker mode="open" onPick={(path) => void open(path)} />
       <FolderPicker mode="create" onCreate={createVault} />
     </div>
   )

@@ -70,6 +70,7 @@ export function SearchPanel({ view, store }: SearchPanelProps) {
   const toggle = (option: Option) => change({ [option]: !query[option] })
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return
     // Escape, Mod-f, F3 and the rest of CodeMirror's search keys.
     if (runScopeHandlers(view, event.nativeEvent, 'search-panel')) return event.preventDefault()
     const mod = event.ctrlKey || event.metaKey

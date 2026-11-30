@@ -457,7 +457,7 @@ function Permission({ sessionId, request }: { sessionId: string; request: Permis
               key={option.optionId}
               size="sm"
               variant={option.kind.startsWith('allow') ? 'default' : 'outline'}
-              onClick={() => answer(option.optionId)}
+              onClick={() => void answer(option.optionId)}
             >
               {option.name}
             </Button>

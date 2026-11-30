@@ -8,7 +8,7 @@ import {
   RefreshCw,
   Undo2,
 } from 'lucide-react'
-import { useEffect, useState, type ReactNode, type SubmitEvent } from 'react'
+import { useState, type ReactNode, type SubmitEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   ContextMenu,
@@ -56,7 +56,7 @@ export function GitPanel() {
       )
     case 'none':
       return (
-        <Notice action="Initialize repository" onAction={() => runGit('init')}>
+        <Notice action="Initialize repository" onAction={() => void runGit('init')}>
           This vault is not a Git repository yet.
         </Notice>
       )
@@ -64,7 +64,7 @@ export function GitPanel() {
       return (
         <Notice
           action="Use this repository"
-          onAction={() => saveSettings({ ...settings, git: { ...settings.git, parentRepo: true } })}
+          onAction={() => void saveSettings({ ...settings, git: { ...settings.git, parentRepo: true } })}
         >
           This vault is a folder of the repository at{' '}
           <span className="font-mono text-xs wrap-anywhere text-foreground">{git.root}</span>. Galena would
@@ -110,7 +110,7 @@ function Repository({ git }: { git: GitStatus }) {
         <CommitBox git={git} />
       )}
       {git.tracksGalena && (
-        <Callout action="Stop tracking" onAction={() => runGit('untrack')}>
+        <Callout action="Stop tracking" onAction={() => void runGit('untrack')}>
           Galena&apos;s own <span className="font-mono">.galena</span> folder is in the repository.
         </Callout>
       )}
@@ -147,9 +147,11 @@ function CommitBox({ git }: { git: GitStatus }) {
 
   // With nothing left to commit, the message has been used: also when the
   // commit went through and it was the push after it that failed.
-  useEffect(() => {
+  const [wasDirty, setWasDirty] = useState(dirty)
+  if (wasDirty !== dirty) {
+    setWasDirty(dirty)
     if (!dirty) setMessage('')
-  }, [dirty])
+  }
 
   return (
     <div className="flex shrink-0 flex-col gap-2">
@@ -186,9 +188,9 @@ function CommitBox({ git }: { git: GitStatus }) {
                 Commit
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => runGit('pull')}>Pull</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => runGit('push')}>Push</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => runGit('fetch')}>Fetch</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void runGit('pull')}>Pull</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void runGit('push')}>Push</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void runGit('fetch')}>Fetch</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -245,7 +247,7 @@ function MergeBar({ git, onConfirm }: MergeBarProps) {
           size="sm"
           className="flex-1"
           disabled={busy || conflicts > 0}
-          onClick={() => runGit('finish')}
+          onClick={() => void runGit('finish')}
         >
           Finish merge
         </Button>
@@ -265,7 +267,7 @@ function RemoteForm() {
   }
 
   return (
-    <form className="flex shrink-0 gap-2" onSubmit={add}>
+    <form className="flex shrink-0 gap-2" onSubmit={(event) => void add(event)}>
       <Input
         aria-label="Remote URL"
         className="h-7 rounded-lg font-mono text-xs md:text-xs"

@@ -46,10 +46,8 @@ import { Transcript } from './Transcript'
 
 /** Chat with the selected agent: header, transcript, status and composer. */
 export function AgentPanel() {
-  const addKeys = useShortcutLabel('addToChat')
   const sessions = useStore((s) => s.sessions)
   const chatId = useStore((s) => s.chatId)
-  const chat = useStore((s) => s.chat)
   const agentId = useStore((s) => s.agentId)
   const enabled = useStore((s) => s.settings.agents)
   const registry = useStore((s) => s.agents)
@@ -131,43 +129,7 @@ export function AgentPanel() {
             <ModelPicker session={session} option={model} />
           </div>
         )}
-        {chat ? (
-          // Follows the reply as it streams, unless the user has scrolled up
-          // to read. A saved chat opens at its last question.
-          <MessageScrollerProvider key={chatId ?? 'new'} autoScroll defaultScrollPosition="last-anchor">
-            <MessageScroller>
-              <MessageScrollerViewport>
-                <MessageScrollerContent aria-busy={running} className="px-4 pt-16 pb-5">
-                  <Transcript chat={chat} sessionId={chatId} running={running} />
-                  {!chat.items.length && (
-                    <MessageScrollerItem className="m-auto">
-                      <Hint>
-                        {agentIds.length ? (
-                          <>
-                            Ask the agent about your notes. Type @ to mention a note or folder, or select text
-                            in a note{' '}
-                            {addKeys && (
-                              <span className="pointer-coarse:hidden">
-                                and press <Kbd>{addKeys}</Kbd>{' '}
-                              </span>
-                            )}
-                            to add it.
-                          </>
-                        ) : (
-                          'No agent is enabled. Add one in Settings.'
-                        )}
-                      </Hint>
-                    </MessageScrollerItem>
-                  )}
-                  {session && <Status session={session} />}
-                </MessageScrollerContent>
-              </MessageScrollerViewport>
-              <MessageScrollerButton />
-            </MessageScroller>
-          </MessageScrollerProvider>
-        ) : (
-          <Hint>Loading…</Hint>
-        )}
+        <Conversation session={session} chatId={chatId} running={running} hasAgents={agentIds.length > 0} />
       </div>
 
       <div className="flex shrink-0 flex-col px-3 pb-3">
@@ -181,13 +143,63 @@ export function AgentPanel() {
                 title: 'Delete this chat?',
                 description: `"${session.title}" and its transcript are removed for good.`,
                 action: 'Delete',
-                run: () => api.deleteSession(session.id).catch(showError),
+                run: () => void api.deleteSession(session.id).catch(showError),
               }
             : null
         }
         onClose={() => setDeleting(false)}
       />
     </div>
+  )
+}
+
+interface ConversationProps {
+  session: SessionMeta | undefined
+  chatId: string | null
+  running: boolean
+  hasAgents: boolean
+}
+
+/** The transcript and the status under it. The only part that follows the stream, so a chunk re-renders just this. */
+function Conversation({ session, chatId, running, hasAgents }: ConversationProps) {
+  const addKeys = useShortcutLabel('addToChat')
+  const chat = useStore((s) => s.chat)
+  return chat ? (
+    // Follows the reply as it streams, unless the user has scrolled up
+    // to read. A saved chat opens at its last question.
+    <MessageScrollerProvider key={chatId ?? 'new'} autoScroll defaultScrollPosition="last-anchor">
+      <MessageScroller>
+        <MessageScrollerViewport>
+          <MessageScrollerContent aria-busy={running} className="px-4 pt-16 pb-5">
+            <Transcript chat={chat} sessionId={chatId} running={running} />
+            {!chat.items.length && (
+              <MessageScrollerItem className="m-auto">
+                <Hint>
+                  {hasAgents ? (
+                    <>
+                      Ask the agent about your notes. Type @ to mention a note or folder, or select text
+                      in a note{' '}
+                      {addKeys && (
+                        <span className="pointer-coarse:hidden">
+                          and press <Kbd>{addKeys}</Kbd>{' '}
+                        </span>
+                      )}
+                      to add it.
+                    </>
+                  ) : (
+                    'No agent is enabled. Add one in Settings.'
+                  )}
+                </Hint>
+              </MessageScrollerItem>
+            )}
+            {session && <Status session={session} />}
+          </MessageScrollerContent>
+        </MessageScrollerViewport>
+        <MessageScrollerButton />
+      </MessageScroller>
+    </MessageScrollerProvider>
+  ) : (
+    <Hint>Loading…</Hint>
   )
 }
 
@@ -224,7 +236,7 @@ function Hint({ children }: { children: ReactNode }) {
 
 /** What the agent is up to, as the last rows of the conversation. */
 function Status({ session }: { session: SessionMeta }) {
-  const { status, error, authMethods } = session
+  const { status, error, authMethods, unresumable } = session
   return (
     <>
       {status === 'starting' && (
@@ -243,6 +255,13 @@ function Status({ session }: { session: SessionMeta }) {
       {error && (
         <MessageScrollerItem className="text-[13px] wrap-anywhere whitespace-pre-wrap text-destructive">
           {error}
+        </MessageScrollerItem>
+      )}
+      {unresumable && (
+        <MessageScrollerItem>
+          <Button variant="outline" size="sm" onClick={() => pickAgent(session.agentId)}>
+            Start a new chat
+          </Button>
         </MessageScrollerItem>
       )}
     </>
@@ -294,7 +313,7 @@ function Authentication({ sessionId, methods }: { sessionId: string; methods: Au
               {method.description && <ItemDescription>{method.description}</ItemDescription>}
             </ItemContent>
             <ItemActions>
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => authenticate(method.id)}>
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => void authenticate(method.id)}>
                 Authenticate
               </Button>
             </ItemActions>

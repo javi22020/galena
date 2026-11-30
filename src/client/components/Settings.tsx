@@ -13,6 +13,7 @@ import { shortcutIds } from '../shortcuts'
 import { ConfirmDialog, type Confirmation } from './ConfirmDialog'
 import { Modal } from './Modal'
 import { ShortcutInput } from './ShortcutInput'
+import { httpUrl } from './url'
 
 /** Agents, Git and editor preferences. */
 export function Settings() {
@@ -98,6 +99,7 @@ function SettingsBody() {
           ))}
           {listed.map((agent) => {
             const enabled = settings.agents[agent.id]
+            const website = httpUrl(agent.website)
             return (
               <li key={agent.id} className="flex flex-col gap-1.5 px-3 py-2.5">
                 <label className="flex items-center gap-2.5">
@@ -108,9 +110,9 @@ function SettingsBody() {
                 </label>
                 <p className="text-[13px] text-muted-foreground">
                   {agent.description}{' '}
-                  {agent.website && (
+                  {website && (
                     <a
-                      href={agent.website}
+                      href={website}
                       target="_blank"
                       rel="noreferrer"
                       className="text-brand underline decoration-1 underline-offset-3"
@@ -234,18 +236,29 @@ function TranscriptionSection() {
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [models, setModels] = useState<TranscriptionModel[] | null>(null)
+  const [modelsFailed, setModelsFailed] = useState(false)
+  // Bumped to ask for the models again after a failure.
+  const [attempt, setAttempt] = useState(0)
   const configured = !!state?.configured
 
   // The models depend on the key, so they are asked for whenever one is set.
   useEffect(() => {
     if (!configured) return
     let current = true
-    api.transcriptionModels().then((list) => current && setModels(list), showError)
+    api.transcriptionModels().then(
+      (list) => current && setModels(list),
+      (error) => {
+        if (!current) return
+        setModelsFailed(true)
+        showError(error)
+      },
+    )
     return () => {
       current = false
       setModels(null)
+      setModelsFailed(false)
     }
-  }, [configured])
+  }, [configured, attempt])
 
   if (!state) return null
 
@@ -290,7 +303,9 @@ function TranscriptionSection() {
             {/* An empty value shows the placeholder: no model is picked for the user. */}
             <Select value={picked ?? ''} disabled={!options?.length || busy} onValueChange={(model) => void apply({ model })}>
               <SelectTrigger className="w-64 font-mono text-xs">
-                <SelectValue placeholder={options ? 'Pick a model' : 'Loading models…'} />
+                <SelectValue
+                  placeholder={options ? 'Pick a model' : modelsFailed ? 'Could not load models' : 'Loading models…'}
+                />
               </SelectTrigger>
               <SelectContent>
                 <SelectGroup>
@@ -302,6 +317,11 @@ function TranscriptionSection() {
                 </SelectGroup>
               </SelectContent>
             </Select>
+            {modelsFailed && (
+              <Button variant="outline" size="sm" onClick={() => setAttempt(attempt + 1)}>
+                Retry
+              </Button>
+            )}
           </Field>
           {picked === null && !!ids?.length && (
             <p className="text-[13px] text-muted-foreground">Pick a model to start dictating.</p>

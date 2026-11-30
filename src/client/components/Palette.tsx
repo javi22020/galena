@@ -10,7 +10,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { motion } from 'motion/react'
-import { Fragment, useEffect, useState, type KeyboardEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Kbd } from '@/components/ui/kbd'
 import { outExpo } from '@/lib/motion'
 import { cn } from '@/lib/utils'
@@ -61,6 +61,7 @@ function PaletteBody() {
   const [index, setIndex] = useState(0)
   /** The query the items on screen answer; trails `query` while a search runs. */
   const [answered, setAnswered] = useState('')
+  const active = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let stale = false
@@ -100,12 +101,21 @@ function PaletteBody() {
       }
     }
     // Wait for a pause in typing before asking the server.
-    const timer = setTimeout(() => load().catch(showError), 100)
+    const timer = setTimeout(
+      () =>
+        void load().catch((error) => {
+          if (!stale) showError(error)
+        }),
+      100,
+    )
     return () => {
       stale = true
       clearTimeout(timer)
     }
   }, [mode, query])
+
+  // Keep the highlighted row in view as it moves with the arrow keys.
+  useEffect(() => active.current?.scrollIntoView({ block: 'nearest' }), [index, items])
 
   const run = (item: Item | undefined) => {
     if (!item) return
@@ -114,6 +124,7 @@ function PaletteBody() {
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.nativeEvent.isComposing) return
     const move = { ArrowDown: 1, ArrowUp: -1 }[event.key]
     if (move && items.length) {
       event.preventDefault()
@@ -149,6 +160,8 @@ function PaletteBody() {
               role="tab"
               aria-selected={id === mode}
               tabIndex={-1}
+              // A click must not take the focus from the search field.
+              onMouseDown={(event) => event.preventDefault()}
               className={cn(
                 'relative h-6 w-[62px] rounded-sm transition-colors outline-none',
                 id === mode ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
@@ -188,7 +201,7 @@ function PaletteBody() {
               initial={{ opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.4, ease: outExpo, delay: Math.min(i, 10) * 0.03 }}
-              ref={i === index ? (element) => element?.scrollIntoView({ block: 'nearest' }) : undefined}
+              ref={i === index ? active : undefined}
               onMouseMove={() => i !== index && setIndex(i)}
               onClick={() => run(item)}
             >
