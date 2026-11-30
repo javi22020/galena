@@ -310,14 +310,24 @@ function onServerEvent(event: ServerEvent): void {
 // Vault and files
 
 export async function openVault(path: string): Promise<void> {
-  await api.openVault(path)
-  set(emptyVault)
-  await sync()
+  await switchVault(() => api.openVault(path))
 }
 
 /** Makes a new folder inside `parent` and opens it as a vault. */
 export async function createVault(parent: string, name: string): Promise<void> {
-  await api.createVault(parent, name)
+  await switchVault(() => api.createVault(parent, name))
+}
+
+async function switchVault(open: () => Promise<unknown>): Promise<void> {
+  try {
+    await open()
+  } catch (error) {
+    // The vault that was open may have been closed on the way: if so, nothing
+    // is left to go back to, and the user stays where vaults are chosen.
+    const state = await api.state().catch(() => null)
+    if (state && !state.vault) set({ ...emptyVault, ...state })
+    throw error
+  }
   set(emptyVault)
   await sync()
 }
