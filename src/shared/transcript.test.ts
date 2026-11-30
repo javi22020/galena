@@ -106,3 +106,36 @@ test('blockText shows a link for a resource and a placeholder for what has no te
   )
   expect(blockText({ type: 'image', data: '', mimeType: 'image/png' })).toBe('[image]')
 })
+
+test('blockText shows the text of an embedded resource', () => {
+  const uri = 'file:///a.md'
+  expect(blockText({ type: 'resource', resource: { uri, text: 'Selected lines' } })).toBe('Selected lines')
+  expect(blockText({ type: 'resource', resource: { uri, blob: 'AAAA' } })).toBe('[resource]')
+})
+
+test('a tool call id reused in a later turn starts a new call and leaves the earlier one alone', () => {
+  const { items } = fold(
+    user('one'),
+    update({ sessionUpdate: 'tool_call', toolCallId: '1', title: 'Read a.md', status: 'completed' }),
+    user('two'),
+    update({ sessionUpdate: 'tool_call', toolCallId: '1', title: 'Read b.md' }),
+    update({ sessionUpdate: 'tool_call_update', toolCallId: '1', status: 'in_progress' }),
+  )
+  expect(items).toMatchObject([
+    { type: 'user' },
+    { type: 'tool', title: 'Read a.md', status: 'completed' },
+    { type: 'user' },
+    { type: 'tool', title: 'Read b.md', status: 'in_progress' },
+  ])
+})
+
+const saysAs = (messageId: string | null, text: string) =>
+  update({ sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } })
+
+test('a change of message id starts another message, and chunks without one are joined', () => {
+  const { items } = fold(saysAs('m1', 'Hello '), saysAs('m1', 'there.'), saysAs('m2', 'Second.'), saysAs(null, ' More.'))
+  expect(items).toStrictEqual([
+    { type: 'agent', text: 'Hello there.', messageId: 'm1' },
+    { type: 'agent', text: 'Second. More.', messageId: 'm2' },
+  ])
+})

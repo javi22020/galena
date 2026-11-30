@@ -25,13 +25,14 @@ type Update = Extract<ChatEvent, { type: 'update' }>['update']
 function applyUpdate(items: ChatItem[], update: Update): ChatItem[] {
   switch (update.sessionUpdate) {
     case 'agent_message_chunk':
-      return appendText(items, 'agent', update.content)
+      return appendText(items, 'agent', update.content, update.messageId)
     case 'agent_thought_chunk':
-      return appendText(items, 'thought', update.content)
+      return appendText(items, 'thought', update.content, update.messageId)
     case 'tool_call':
     case 'tool_call_update': {
-      // Updates only carry the fields that changed.
-      const index = items.findLastIndex((i) => i.type === 'tool' && i.id === update.toolCallId)
+      // Updates only carry the fields that changed. Ids may be reused by a later turn, so only this one is searched.
+      const turn = items.findLastIndex((i) => i.type === 'user') + 1
+      const index = items.findLastIndex((i, at) => at >= turn && i.type === 'tool' && i.id === update.toolCallId)
       const prev = items[index]?.type === 'tool' ? items[index] : undefined
       const next: ChatItem = {
         type: 'tool',
@@ -54,12 +55,20 @@ function applyUpdate(items: ChatItem[], update: Update): ChatItem[] {
   }
 }
 
-function appendText(items: ChatItem[], type: 'agent' | 'thought', block: ContentBlock): ChatItem[] {
+function appendText(
+  items: ChatItem[],
+  type: 'agent' | 'thought',
+  block: ContentBlock,
+  messageId?: string | null,
+): ChatItem[] {
   const text = blockText(block)
   const last = items.at(-1)
-  return last?.type === type
-    ? items.with(-1, { type, text: last.text + text })
-    : [...items, { type, text }]
+  // A chunk with another message id starts a new message; one without an id carries on the last.
+  if (last?.type === type && !(messageId && last.messageId && messageId !== last.messageId)) {
+    const id = last.messageId ?? messageId
+    return items.with(-1, { type, text: last.text + text, ...(id && { messageId: id }) })
+  }
+  return [...items, { type, text, ...(messageId && { messageId }) }]
 }
 
 export function blockText(block: ContentBlock): string {
@@ -68,6 +77,8 @@ export function blockText(block: ContentBlock): string {
       return block.text
     case 'resource_link':
       return `[${block.name}](${block.uri})`
+    case 'resource':
+      return 'text' in block.resource ? block.resource.text : '[resource]'
     default:
       return `[${block.type}]`
   }

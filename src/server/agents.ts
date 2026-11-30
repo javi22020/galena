@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type SpawnOptions } from 'node:child_process'
 import { Readable, Writable } from 'node:stream'
 import {
   client,
@@ -59,20 +59,67 @@ export interface Transport {
   stop(): void
 }
 
+/** How long an agent has to end after being asked to, before it is killed. */
+const STOP_GRACE_MS = 5_000
+
+/** How long after an agent exits its pipes may stay open before it counts as ended. */
+const EXIT_GRACE_MS = 1_000
+
+/** Characters cmd.exe treats as more than text, or splits words on. */
+const CMD_SPECIAL = /([()[\]%!^"`<>&|;, *?])/g
+
+/**
+ * A command line for cmd.exe that runs `command` with `args` as they are:
+ * every argument is quoted for the program that reads it (quotes and the
+ * backslashes before them are escaped) and then every character cmd.exe
+ * itself would act on (`& | < > ^ % ( ) !` and the quotes, among others) is
+ * escaped with `^`. Needed for npx, which is a .cmd script on Windows and
+ * cannot be started without cmd.exe.
+ */
+export function cmdLine(command: string, args: string[]): string {
+  const quote = (arg: string) =>
+    /^[\w@+=:./\\-]+$/.test(arg) ? arg : `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`
+  return [command, ...args.map(quote)].map((word) => word.replace(CMD_SPECIAL, '^$1')).join(' ')
+}
+
+/** Says how the process ended, with the tail of its stderr. */
+export function exitMessage(code: number | null, signal: NodeJS.Signals | null, stderr: string): string {
+  const how = signal ? `was stopped by ${signal}` : `exited (code ${code})`
+  return `The agent ${how}. ${stderr.trim()}`.trim()
+}
+
 /** Starts an agent process that speaks ACP over its stdin and stdout. */
-function spawnAgent(launch: Launch, cwd: string): Transport {
-  const proc = spawn(launch.command, launch.args, {
+export function spawnAgent(
+  launch: Launch,
+  cwd: string,
+  stopGraceMs = STOP_GRACE_MS,
+  exitGraceMs = EXIT_GRACE_MS,
+): Transport {
+  const options = {
     cwd,
     env: { ...process.env, ...launch.env },
     stdio: ['pipe', 'pipe', 'pipe'],
-    shell: process.platform === 'win32', // npx is a .cmd shim on Windows
-  })
+    windowsHide: true,
+  } satisfies SpawnOptions
+  // npx is a .cmd script on Windows, which only cmd.exe can run. Handing it the command line
+  // already quoted, with no arguments to join, is what keeps them from being read as shell syntax.
+  const proc =
+    process.platform === 'win32'
+      ? spawn(cmdLine(launch.command, launch.args), { ...options, shell: true })
+      : spawn(launch.command, launch.args, options)
 
   let stderr = ''
   proc.stderr.on('data', (chunk) => (stderr = (stderr + chunk).slice(-2000)))
   const exited = new Promise<never>((_, reject) => {
     proc.once('error', (error) => reject(new Error(`Could not run ${launch.command}: ${error.message}`)))
-    proc.once('exit', (code) => reject(new Error(`The agent exited (code ${code}). ${stderr.trim()}`)))
+    // `close`, not `exit`: it comes once stderr has been read to the end.
+    proc.once('close', (code, signal) => reject(new Error(exitMessage(code, signal, stderr))))
+    // A process the agent started may keep its pipes open after the agent is
+    // gone, and `close` would then never come: after a grace, `exit` is enough.
+    proc.once('exit', (code, signal) => {
+      const timer = setTimeout(() => reject(new Error(exitMessage(code, signal, stderr))), exitGraceMs).unref()
+      proc.once('close', () => clearTimeout(timer))
+    })
   })
 
   return {
@@ -85,8 +132,12 @@ function spawnAgent(launch: Launch, cwd: string): Transport {
       ),
     exited,
     stop() {
+      if (proc.exitCode !== null || proc.signalCode !== null) return
       proc.stdin.end()
       proc.kill()
+      // An agent that ignores the request is killed.
+      const timer = setTimeout(() => proc.kill('SIGKILL'), stopGraceMs).unref()
+      proc.once('close', () => clearTimeout(timer))
     },
   }
 }
@@ -119,10 +170,10 @@ export class AgentHost {
     transport.exited.catch((error: Error) => onExit(this, error.message))
     const app = client({ name: 'galena' })
       .onNotification('session/update', ({ params }) => this.onUpdate(params))
-      .onRequest('session/request_permission', ({ params }) => {
+      .onRequest('session/request_permission', ({ params, signal }) => {
         const session = this.sessions.get(params.sessionId)
         const cancelled: RequestPermissionResponse = { outcome: { outcome: 'cancelled' } }
-        return session ? session.requestPermission(params) : Promise.resolve(cancelled)
+        return session ? session.requestPermission(params, signal) : Promise.resolve(cancelled)
       })
       .onRequest('fs/read_text_file', ({ params }) =>
         this.session(params.sessionId).readFile(params).catch(toRequestError),
@@ -152,8 +203,15 @@ export class AgentHost {
           },
         }),
       )
+      // The agent answers with the version it speaks when it does not speak the one asked for.
+      if (init.protocolVersion !== PROTOCOL_VERSION) {
+        throw new Error(
+          `The agent speaks ACP version ${init.protocolVersion}, but Galena only supports version ${PROTOCOL_VERSION}`,
+        )
+      }
       host.capabilities = init.agentCapabilities ?? {}
-      host.authMethods = init.authMethods ?? []
+      // Galena cannot run the terminal sign-in an agent may offer.
+      host.authMethods = (init.authMethods ?? []).filter((method) => !('type' in method && method.type === 'terminal'))
       return host
     } catch (error) {
       host.kill()

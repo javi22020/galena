@@ -31,6 +31,10 @@ import type { Vault } from './vault'
 import type { Workspace } from './workspace'
 
 const AUTH_REQUIRED = -32000
+/** What an agent answers when it does not know the session it is asked to reopen. */
+const RESOURCE_NOT_FOUND = -32002
+/** Why a chat that cannot be reopened is read-only. */
+const UNRESUMABLE = 'The agent cannot reopen this chat. Its history is kept, but to continue, start a new chat.'
 /** An open chat the user has left alone this long has its ACP session closed. */
 const IDLE_MS = 5 * 60_000
 /** Model, effort and mode the user last picked for each agent, by agent id and config id. */
@@ -45,7 +49,7 @@ type Defaults = Record<string, Record<string, string>>
 
 /** What is kept on disk for a session, under `.galena/sessions`. */
 interface Stored {
-  meta: Pick<SessionMeta, 'id' | 'agentId' | 'title' | 'updatedAt'>
+  meta: Pick<SessionMeta, 'id' | 'agentId' | 'title' | 'updatedAt' | 'unresumable'>
   acpSessionId?: string
   /** Option values the chat asked for; see `Session.chosen`. */
   chosen?: Values
@@ -78,10 +82,17 @@ export class Sessions implements ChatOwner {
   async load(): Promise<void> {
     const files = await readdir(this.dir).catch(() => [])
     for (const file of files.filter((name) => name.endsWith('.json'))) {
-      const stored = await readJson<Stored | null>(path.join(this.dir, file), null)
+      // One chat that cannot be read must not keep the others from loading.
+      const stored = await readJson<Stored | null>(path.join(this.dir, file), null).catch((error) => {
+        console.error(`Could not read ${file}:`, errorMessage(error))
+        return null
+      })
       if (stored?.meta?.id) this.add(stored)
     }
-    this.defaults = await readJson(DEFAULTS_FILE, {})
+    this.defaults = await readJson<Defaults>(DEFAULTS_FILE, {}).catch((error) => {
+      console.error('Could not read agent options:', errorMessage(error))
+      return {}
+    })
   }
 
   list(): SessionMeta[] {
@@ -112,6 +123,8 @@ export class Sessions implements ChatOwner {
     const session = this.get(id)
     this.sessions.delete(id)
     void session.delete().catch((error) => console.error('Could not end the agent session:', error))
+    // A save in flight must land before the file goes, or it would bring it back.
+    await session.settled()
     await rm(session.file, { force: true })
     this.workspace.broadcast({ type: 'session-deleted', id })
   }
@@ -130,12 +143,14 @@ export class Sessions implements ChatOwner {
     if (running) return running
 
     const { settings, vault } = this.workspace
-    const host = launchCommand(agentId, settings.agents[agentId]?.command).then((launch) =>
-      AgentHost.start(launch, vault.root, (exited, reason) => {
+    const host = launchCommand(agentId, settings.agents[agentId]?.command).then((launch) => {
+      // The vault may have closed while the command was being looked up.
+      if (this.closed) throw new HttpError(409, 'The vault is closing')
+      return AgentHost.start(launch, vault.root, (exited, reason) => {
         this.forget(agentId, host)
         this.detach(exited, reason)
-      }),
-    )
+      })
+    })
     this.hosts.set(agentId, host)
     void host.catch(() => this.forget(agentId, host))
     return host
@@ -191,6 +206,9 @@ export class Sessions implements ChatOwner {
   }
 }
 
+/** The agent cannot reopen the ACP session of a chat: it has no way to, or it forgot the session. */
+class Unresumable extends Error {}
+
 /** A failed start was already reported to whoever was waiting for it. */
 function ignoreFailedStart(): void {}
 
@@ -229,6 +247,10 @@ export class Session {
   private queue: Promise<unknown> = Promise.resolve()
   /** Deleted, or its vault closed: nothing of it is published or saved any more. */
   private ended = false
+  /** Deleted: a save still waiting for its turn must not bring the file back. */
+  private deleted = false
+  /** The saves so far, one after another, so an older chat is never written over a newer one. */
+  private writing: Promise<void> = Promise.resolve()
   private idle?: NodeJS.Timeout
 
   constructor(
@@ -236,7 +258,12 @@ export class Session {
     stored: Stored,
     readonly file: string,
   ) {
-    this.meta = { ...stored.meta, status: 'stopped', draft: !stored.items.length }
+    this.meta = {
+      ...stored.meta,
+      status: 'stopped',
+      draft: !stored.items.length,
+      ...(stored.meta.unresumable && { error: UNRESUMABLE }),
+    }
     this.chat = { items: stored.items, permissions: [] }
     this.acpSessionId = stored.acpSessionId
     this.chosen = stored.chosen ?? {}
@@ -267,7 +294,8 @@ export class Session {
     if (this.meta.status !== 'ready') throw new HttpError(409, 'The agent is busy')
     const prompt = this.promptBlocks(host, text, context, activeNote)
     // The agent may speak first, so only `draft` tells whether the user has written yet.
-    if (this.meta.draft) this.meta.title = text.trim().slice(0, 80)
+    const title = text.trim().slice(0, 80)
+    if (this.meta.draft && title) this.meta.title = title
     this.meta.draft = false
     this.meta.updatedAt = Date.now()
     this.emit({ type: 'user', text, context, activeNote })
@@ -298,6 +326,9 @@ export class Session {
       if (this.meta.status !== 'auth' || !waiting) {
         throw new HttpError(409, 'The agent is not waiting for authentication')
       }
+      if (!waiting.authMethods.some((method) => method.id === methodId)) {
+        throw new HttpError(400, 'The agent has no such sign-in method that Galena supports')
+      }
       await waiting.alive(waiting.peer.request('authenticate', { methodId }))
       return this.open()
     })
@@ -319,6 +350,7 @@ export class Session {
       if (typeof value === 'string' && option.category && REMEMBERED.has(option.category)) {
         this.owner.remember(this.meta.agentId, configId, value)
       }
+      this.saveSoon()
       this.armIdle()
     })
   }
@@ -345,6 +377,7 @@ export class Session {
   /** Ends the chat for good, and its ACP session with it. */
   async delete(): Promise<void> {
     this.ended = true
+    this.deleted = true
     clearTimeout(this.idle)
     this.cancelPermissions()
     await this.run(async () => {
@@ -361,9 +394,16 @@ export class Session {
   /** Saves the chat as the vault closes; its agent process is killed next. */
   async close(): Promise<void> {
     clearTimeout(this.idle)
+    // The agent is told to stop the turn under way, as its process is killed next.
+    if (this.meta.status === 'running') await this.cancel().catch(() => {})
+    // A turn that ended meanwhile started the timer again.
+    clearTimeout(this.idle)
+    this.idle = undefined
     this.cancelPermissions()
-    await this.save()
+    // Taken before anything else can change the chat: what happens after is not kept.
+    const saved = this.save()
     this.ended = true
+    await saved
   }
 
   onUpdate(update: SessionUpdate): void {
@@ -375,14 +415,19 @@ export class Session {
     if (this.replaying) return
     if (update.sessionUpdate === 'session_info_update' && update.title) {
       this.meta.title = update.title
+      this.saveSoon()
       this.publish()
     }
     this.emit({ type: 'update', update })
   }
 
   /** Asks the user what the agent asks, whenever it does: that is up to the mode it is in. */
-  async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+  async requestPermission(
+    params: RequestPermissionRequest,
+    signal?: AbortSignal,
+  ): Promise<RequestPermissionResponse> {
     const { toolCall, options } = params
+    if (signal?.aborted) return { outcome: { outcome: 'cancelled' } }
     // The request describes the tool call it is about; show it in the transcript.
     this.emit({ type: 'update', update: { ...toolCall, sessionUpdate: 'tool_call_update' } })
 
@@ -390,6 +435,10 @@ export class Session {
       const request = { id: randomUUID(), title: toolCall.title ?? 'Permission required', options }
       this.waiting.set(request.id, resolve)
       this.emit({ type: 'permission', request })
+      // The agent withdrew the request ($/cancel_request): there is nothing left to answer.
+      signal?.addEventListener('abort', () => this.waiting.has(request.id) && this.answerPermission(request.id, null), {
+        once: true,
+      })
     })
     return { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } }
   }
@@ -398,8 +447,9 @@ export class Session {
     const { path: abs, line, limit } = request
     const content = await this.workspace.vault.read(this.workspace.vault.relative(abs))
     if (line == null && limit == null) return { content }
-    const start = (line ?? 1) - 1
-    const end = limit == null ? undefined : start + limit
+    // Lines count from 1; an agent that starts at 0 means the first.
+    const start = Math.max(line ?? 1, 1) - 1
+    const end = limit == null ? undefined : start + Math.max(limit, 0)
     return { content: content.split('\n').slice(start, end).join('\n') }
   }
 
@@ -421,6 +471,8 @@ export class Session {
 
   /** Opens the ACP session in the agent's process, starting the process if needed. */
   private async open(): Promise<AgentHost> {
+    // Nothing is started for a chat the agent cannot reopen.
+    if (this.meta.unresumable) throw new HttpError(409, UNRESUMABLE)
     this.setStatus('starting')
     let host: AgentHost | undefined
     try {
@@ -435,6 +487,12 @@ export class Session {
       // The agent was restarted with a new launch command: open in the new process.
       if (host?.killed && !this.ended) return this.open()
       delete this.meta.configOptions
+      if (error instanceof Unresumable) {
+        this.meta.unresumable = true
+        this.setStatus('stopped', UNRESUMABLE)
+        await this.save().catch((cause) => console.error('Could not save session:', cause))
+        throw new HttpError(409, UNRESUMABLE)
+      }
       if (host && error instanceof RequestError && error.code === AUTH_REQUIRED) {
         this.meta.authMethods = host.authMethods
         this.setStatus('auth')
@@ -460,9 +518,13 @@ export class Session {
       return
     }
 
+    if (!host.reopenMethod) throw new Unresumable()
     this.replaying = host.reopenMethod === 'session/load'
     try {
       this.opened(await host.reopenSession({ ...base, sessionId }, this))
+    } catch (error) {
+      if (error instanceof RequestError && error.code === RESOURCE_NOT_FOUND) throw new Unresumable()
+      throw error
     } finally {
       this.replaying = false
     }
@@ -544,7 +606,7 @@ export class Session {
   private armIdle(): void {
     clearTimeout(this.idle)
     this.idle = undefined
-    if (this.meta.status !== 'ready' || !this.live?.canSuspend) return
+    if (this.ended || this.meta.status !== 'ready' || !this.live?.canSuspend) return
     const timer = setTimeout(() => void this.run(() => this.suspend(timer)), IDLE_MS).unref()
     this.idle = timer
   }
@@ -623,15 +685,26 @@ export class Session {
     this.workspace.broadcast({ type: 'session', meta: this.meta })
   }
 
-  private async save(): Promise<void> {
-    if (this.ended || this.meta.draft) return
-    const { id, agentId, title, updatedAt } = this.meta
+  private saveSoon(): void {
+    void this.save().catch((cause) => console.error('Could not save session:', cause))
+  }
+
+  /** Resolves once everything saved so far is on disk, or has failed. */
+  settled(): Promise<void> {
+    return this.writing
+  }
+
+  private save(): Promise<void> {
+    if (this.ended || this.meta.draft) return Promise.resolve()
+    const { id, agentId, title, updatedAt, unresumable } = this.meta
     const stored: Stored = {
-      meta: { id, agentId, title, updatedAt },
+      meta: { id, agentId, title, updatedAt, ...(unresumable && { unresumable }) },
       acpSessionId: this.acpSessionId,
       chosen: this.chosen,
       items: this.chat.items,
     }
-    await writeJson(this.file, stored)
+    const write = this.writing.then(() => (this.deleted ? undefined : writeJson(this.file, stored)))
+    this.writing = write.catch(() => {})
+    return write
   }
 }
