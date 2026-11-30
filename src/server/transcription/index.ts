@@ -29,6 +29,9 @@ function text(value: unknown): string | undefined {
 }
 
 export class Transcription {
+  /** Changes one at a time: each reads the file, waits for the provider, and writes it back. */
+  private queue: Promise<unknown> = Promise.resolve()
+
   constructor(private readonly file = path.join(configDir, 'transcription.json')) {}
 
   async state(): Promise<TranscriptionState> {
@@ -46,7 +49,13 @@ export class Transcription {
    * Sets the key (null removes it) or the model (null or empty unsets it).
    * A new key is checked with the provider first, so a wrong one is never stored.
    */
-  async update(change: { key?: string | null; model?: string | null }): Promise<TranscriptionState> {
+  update(change: { key?: string | null; model?: string | null }): Promise<TranscriptionState> {
+    const result = this.queue.then(() => this.apply(change))
+    this.queue = result.catch(() => {})
+    return result
+  }
+
+  private async apply(change: { key?: string | null; model?: string | null }): Promise<TranscriptionState> {
     const { stored, provider, saved } = await this.load()
     const next = { ...saved }
     if (change.key === null) next.key = undefined
@@ -84,7 +93,11 @@ export class Transcription {
   }
 
   private async load() {
-    const stored = await readJson<Stored>(this.file, {})
+    // A damaged file counts as empty: it must not keep the app from loading.
+    const stored = await readJson<Stored>(this.file, {}).catch((error) => {
+      console.error(`Could not read ${this.file}:`, error)
+      return {} as Stored
+    })
     const provider = providers.find((p) => p.id === stored.provider) ?? providers[0]!
     const raw = stored.providers?.[provider.id]
     const saved = { key: text(raw?.key), model: text(raw?.model) }
