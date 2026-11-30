@@ -23,7 +23,12 @@ function GraphBody() {
   const canvas = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
-    api.graph().then(setGraph, showError)
+    let stale = false
+    api.graph().then(
+      (loaded) => stale || setGraph(loaded),
+      (error) => stale || showError(error),
+    )
+    return () => void (stale = true)
   }, [fsTick])
 
   const folders = useMemo(

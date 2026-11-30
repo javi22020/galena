@@ -40,6 +40,11 @@ const FADE_MS = 300
  */
 const easeInOut = (t: number) => (t >= 1 ? 1 : t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2)
 
+/** The canvas's backing store, in device pixels; a fractional pixel ratio gives whole numbers. */
+export function backingSize(width: number, height: number, ratio: number): { width: number; height: number } {
+  return { width: Math.round(width * ratio), height: Math.round(height * ratio) }
+}
+
 /**
  * Draws a force-directed graph on a canvas, with pan (drag the background),
  * zoom (wheel or pinch) and draggable nodes. Clicking a node calls `onOpen`.
@@ -107,12 +112,16 @@ export function renderGraph(canvas: HTMLCanvasElement, graph: Graph, onOpen: (pa
   function draw(): void {
     const ratio = window.devicePixelRatio
     const { clientWidth: width, clientHeight: height } = canvas
-    if (canvas.width !== width * ratio || canvas.height !== height * ratio) {
-      canvas.width = width * ratio
-      canvas.height = height * ratio
+    const size = backingSize(width, height, ratio)
+    if (canvas.width !== size.width || canvas.height !== size.height) {
+      canvas.width = size.width
+      canvas.height = size.height
     }
     const style = getComputedStyle(canvas)
-    const color = (name: string) => style.getPropertyValue(name)
+    const border = style.getPropertyValue('--border')
+    const brand = style.getPropertyValue('--brand')
+    const muted = style.getPropertyValue('--muted-foreground')
+    const foreground = style.getPropertyValue('--foreground')
     // A node lights up as the one pointed at or as its neighbour, a link as
     // a link of it: each as much as that node is lit up.
     const now = performance.now()
@@ -140,10 +149,10 @@ export function renderGraph(canvas: HTMLCanvasElement, graph: Graph, onOpen: (pa
       context.beginPath()
       context.moveTo(source.x!, source.y!)
       context.lineTo(target.x!, target.y!)
-      context.strokeStyle = color('--border')
+      context.strokeStyle = border
       context.stroke()
       over(Math.max(level(source, now), level(target, now)), () => {
-        context.strokeStyle = color('--brand')
+        context.strokeStyle = brand
         context.stroke()
       })
     }
@@ -155,14 +164,14 @@ export function renderGraph(canvas: HTMLCanvasElement, graph: Graph, onOpen: (pa
       const lightness = glow(node)
       context.beginPath()
       context.arc(node.x!, node.y!, node.radius, 0, Math.PI * 2)
-      context.fillStyle = color('--muted-foreground')
+      context.fillStyle = muted
       context.fill()
       over(lightness, () => {
-        context.fillStyle = color('--brand')
+        context.fillStyle = brand
         context.fill()
       })
       over(showAllLabels ? 1 : lightness, () => {
-        context.fillStyle = color('--foreground')
+        context.fillStyle = foreground
         context.fillText(noteName(node.path), node.x!, node.y! + node.radius + 12 / view.scale)
       })
     }
@@ -214,6 +223,7 @@ export function renderGraph(canvas: HTMLCanvasElement, graph: Graph, onOpen: (pa
   }
 
   function onPointerDown(event: PointerEvent): void {
+    if (event.button !== 0) return
     canvas.setPointerCapture(event.pointerId)
     pointers.set(event.pointerId, point(event))
     if (pointers.size === 1) {

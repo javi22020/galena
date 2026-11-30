@@ -18,13 +18,14 @@ import {
 import type { SyntaxNode } from '@lezer/common'
 import { linkTarget } from '../shared/links'
 import { showDiagram } from './diagram'
+import { hidden, imageRanges, linkRanges } from './hidden-syntax'
 import { imageSrc, shownImage } from './images'
+import { linkKind } from './link-url'
 import { renderMath } from './math'
 import { activeTab, followLink } from './store'
 import { diagramSource } from './syntax'
 import { renderTable } from './table'
 
-const hidden = Decoration.replace({})
 /** The lines of a code block; the first and the last one close its box. */
 const codeLine = (first: boolean, last: boolean) =>
   Decoration.line({ class: `cm-code-line${first ? ' cm-code-first' : ''}${last ? ' cm-code-last' : ''}` })
@@ -145,13 +146,20 @@ class TableWidget extends WidgetType {
   }
 }
 
+/** Where an image link leads from the note on screen, whose path may change when the note moves. */
+const currentSrc = (url: string) => imageSrc(url, activeTab()?.path ?? '')
+
 class ImageWidget extends WidgetType {
+  /** What the link resolved to when the widget was made: a moved note makes a widget that is not the same. */
+  readonly src: string | null
+
   constructor(readonly url: string) {
     super()
+    this.src = currentSrc(url)
   }
 
   eq(other: ImageWidget): boolean {
-    return other.url === this.url
+    return other.url === this.url && other.src === this.src
   }
 
   get estimatedHeight(): number {
@@ -165,7 +173,7 @@ class ImageWidget extends WidgetType {
     image.draggable = false
     image.alt = this.url // shown if the image does not load
     // Resolved when drawn, against the note on screen, whose path may have changed since.
-    const src = imageSrc(this.url, activeTab()?.path ?? '')
+    const src = currentSrc(this.url)
     if (src) image.src = src
     // Its height is known once it loads.
     image.onload = image.onerror = () => view.requestMeasure()
@@ -212,8 +220,11 @@ function openLink(event: MouseEvent): boolean {
   if (!link) return false
   const { target, href } = link.dataset
   if (target) void followLink(target)
-  else if (href && /^[a-z][a-z\d+.-]*:/i.test(href)) window.open(href, '_blank', 'noopener')
-  else if (href) void followLink(decodeURIComponent(href)) // a relative link to another note
+  else if (href) {
+    const kind = linkKind(href)
+    if (kind === 'web') window.open(href, '_blank', 'noopener')
+    else if (kind === 'note') void followLink(decodeURIComponent(href)) // a relative link to another note
+  }
   return true
 }
 
@@ -273,22 +284,11 @@ function inlineDecorations(view: EditorView): DecorationSet {
 
         if (node.name === 'Image') {
           // The image itself is below the line (see `blockDecorations`).
-          if (!shown && shownImage(state, node.node)) ranges.push(hidden.range(from, to))
+          ranges.push(...imageRanges(state, node.node, shown))
           return false
         }
 
-        if (node.name === 'Link') {
-          // Only inline links, `[text](url)`; reference links have no URL to hide.
-          const [open, close, paren] = node.node.getChildren('LinkMark')
-          const url = node.node.getChild('URL')
-          if (!open || !close || !url || !paren || open.to === close.from) return
-          const link = Decoration.mark({
-            class: 'cm-link',
-            attributes: { 'data-href': state.sliceDoc(url.from, url.to), title: 'Ctrl/Cmd + click to open' },
-          })
-          ranges.push(link.range(open.to, close.from))
-          if (!shown) ranges.push(hidden.range(from, open.to), hidden.range(close.from, to))
-        }
+        if (node.name === 'Link') ranges.push(...linkRanges(state, node.node, shown))
       },
     })
   }

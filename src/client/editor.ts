@@ -4,7 +4,18 @@ import { api } from './api'
 import { lineWrap, noteExtensions } from './codemirror'
 import { spaced } from './lib/utils'
 import type { PickedText } from './selection'
-import { addToChat, closeTab, editorHooks, onFsEvent, patchTab, showError, useStore, type FsEvent } from './store'
+import {
+  addToChat,
+  closeTab,
+  editorHooks,
+  onFsEvent,
+  patchTab,
+  releaseEditor,
+  showError,
+  useStore,
+  type FsEvent,
+  type Tab,
+} from './store'
 
 const AUTOSAVE_MS = 800
 
@@ -29,16 +40,19 @@ export class NoteEditor {
   private wanted: number | null = null
   private saveTimer?: number
   private unsubscribe: (() => void)[]
+  private hooks: typeof editorHooks = { flush: () => this.save(), insert: (text) => this.insert(text) }
 
   constructor(parent: HTMLElement) {
     this.view = new EditorView({ parent })
-    editorHooks.flush = () => this.save()
-    editorHooks.insert = (text) => this.insert(text)
+    Object.assign(editorHooks, this.hooks)
     this.unsubscribe = [
       onFsEvent((event) => void this.onFsEvent(event)),
       useStore.subscribe((state, previous) => {
         if (state.active !== previous.active) void this.show(state.active)
-        if (state.tabs !== previous.tabs) this.forgetClosedTabs()
+        if (state.tabs !== previous.tabs) {
+          this.forgetClosedTabs()
+          this.redrawIfMoved(state.tabs, previous.tabs)
+        }
         if (state.reveal !== previous.reveal) this.reveal()
         if (state.settings.editor !== previous.settings.editor) this.applySettings()
       }),
@@ -48,6 +62,7 @@ export class NoteEditor {
 
   destroy(): void {
     void this.save()
+    releaseEditor(this.hooks)
     for (const unsubscribe of this.unsubscribe) unsubscribe()
     this.view.destroy()
   }
@@ -59,25 +74,32 @@ export class NoteEditor {
     addToChat(picked ? { path, selection: picked.text, lines: picked.lines } : undefined)
   }
 
-  /** Writes the note on screen to disk if it has unsaved edits. */
-  async save(): Promise<void> {
+  /**
+   * Writes the note on screen to disk if it has unsaved edits. False if they
+   * are still unsaved: the write failed, or a conflict has to be settled first.
+   */
+  async save(): Promise<boolean> {
     clearTimeout(this.saveTimer)
     const id = this.shown
     const tab = tabById(id)
     const previous = id === null ? undefined : this.saved.get(id)
-    if (id === null || !tab || !previous || tab.conflict) return
+    if (id === null || !tab || !previous) return true
     const doc = this.view.state.doc
-    if (doc.eq(previous)) return
+    if (tab.conflict) return doc.eq(previous)
+    if (doc.eq(previous)) return true
 
     // Recorded before the request, so the file event it causes is known to be ours.
     this.saved.set(id, doc)
+    let written = true
     try {
       await api.write(tab.path, doc.toString())
     } catch (error) {
       if (this.saved.get(id) === doc) this.saved.set(id, previous)
       showError(error)
+      written = false
     }
     this.syncDirty(id)
+    return written
   }
 
   /**
@@ -110,6 +132,12 @@ export class NoteEditor {
     if (keep === 'mine') await this.save()
   }
 
+  /** Image links are drawn against the note's path, so a move needs the note drawn again. */
+  private redrawIfMoved(tabs: Tab[], previous: Tab[]): void {
+    const now = tabs.find((tab) => tab.id === this.shown)
+    if (now && now.path !== previous.find((tab) => tab.id === now.id)?.path) this.view.dispatch({})
+  }
+
   private async show(id: number | null): Promise<void> {
     void this.save()
     if (this.shown !== null) this.states.set(this.shown, this.view.state)
@@ -119,15 +147,20 @@ export class NoteEditor {
     if (id === null || !tab) return
 
     if (!this.states.has(id)) {
+      let content: string
       try {
-        const state = this.createState(await api.read(tab.path))
-        this.states.set(id, state)
-        this.saved.set(id, state.doc)
+        content = await api.read(tab.path)
       } catch (error) {
         showError(error)
         return void closeTab(id)
       }
-      if (this.wanted !== id) return // another tab was selected meanwhile
+      // Another tab was selected, or this one closed or already loaded, while it was reading.
+      if (this.wanted !== id || !tabById(id) || this.shown === id) return
+      if (!this.states.has(id)) {
+        const state = this.createState(content)
+        this.states.set(id, state)
+        this.saved.set(id, state.doc)
+      }
     }
 
     this.view.setState(this.states.get(id)!)
