@@ -9,11 +9,15 @@ interface Note {
   tags: string[]
 }
 
+const READERS = 16
 const WIKILINK = /\[\[([^\]\n|#]+)(?:#[^\]\n|]*)?(?:\|[^\]\n]*)?\]\]/g
 // A tag needs at least one non-digit, so `#123` is not one.
 const TAG = /(?:^|\s)#([\p{L}\d_/-]*[\p{L}_][\p{L}\d_/-]*)/gu
-const FENCED_CODE = /^(```|~~~)[\s\S]*?^\1/gm
-const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---/
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*?)\r?$/
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t\r]*$/
+// A run of backticks closed by a run of the same length.
+const INLINE_CODE = /(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)/g
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/
 const FRONTMATTER_TAGS = /^tags:[ \t]*(.*(?:\r?\n[ \t]*-.*)*)/m
 
 /** In-memory index of every note: wikilinks, tags and text for searching. */
@@ -25,15 +29,31 @@ export class NoteIndex {
   constructor(private vault: Pick<Vault, 'list' | 'readIfExists'>) {}
 
   async build(): Promise<void> {
-    for (const entry of await this.vault.list()) {
-      if (entry.type === 'file') await this.update(entry.path)
+    const paths = (await this.vault.list()).filter((entry) => entry.type === 'file').map((entry) => entry.path)
+    const texts: (string | null)[] = Array.from({ length: paths.length }, () => null)
+    let next = 0
+    // A few readers at a time: faster than one by one, without opening every file at once.
+    const reader = async () => {
+      while (next < paths.length) {
+        const i = next++
+        texts[i] = await this.vault.readIfExists(paths[i]!)
+      }
     }
+    await Promise.all(Array.from({ length: Math.min(READERS, paths.length) }, reader))
+    paths.forEach((path, i) => {
+      const text = texts[i]!
+      if (text !== null) this.set(path, text)
+    })
   }
 
   /** (Re)indexes a note from disk; a note that vanished meanwhile is dropped. */
   async update(path: string): Promise<void> {
     const text = await this.vault.readIfExists(path)
     if (text === null) return this.remove(path)
+    this.set(path, text)
+  }
+
+  private set(path: string, text: string): void {
     if (!this.notes.has(path)) this.names = undefined
     this.notes.set(path, parse(text))
   }
@@ -46,12 +66,12 @@ export class NoteIndex {
     const matches: LineMatch[] = []
     for (const [source, note] of this.notes) {
       if (source === path || !note.links.some((link) => this.resolve(link) === path)) continue
-      // Code is blanked rather than dropped, so that the lines after it keep their numbers.
-      const shown = note.text.replace(FENCED_CODE, (code) => code.replace(/[^\n]/g, ''))
+      const shown = scannable(note.text)
+      const lines = note.text.split('\n')
       shown.split('\n').forEach((text, index) => {
         const links = [...text.matchAll(WIKILINK)]
-        if (links.some((m) => this.resolve(m[1]!) === path)) {
-          matches.push({ path: source, line: index + 1, text: text.trim() })
+        if (links.some((m) => this.resolve(wikilinkTarget(m)) === path)) {
+          matches.push({ path: source, line: index + 1, text: lines[index]!.trim() })
         }
       })
     }
@@ -104,22 +124,55 @@ export class NoteIndex {
 
   /** Only notes named like the target can match, which keeps resolution fast. */
   private resolve(target: string): string | undefined {
-    return resolveLink(target, this.byName().get(noteName(target).toLowerCase()) ?? [])
+    return resolveLink(target, this.byName().get(noteName(target).normalize('NFC').toLowerCase()) ?? [])
   }
 
   private byName(): Map<string, string[]> {
     if (this.names) return this.names
     this.names = new Map()
     for (const path of this.notes.keys()) {
-      const name = noteName(path).toLowerCase()
+      const name = noteName(path).normalize('NFC').toLowerCase()
       this.names.set(name, [...(this.names.get(name) ?? []), path])
     }
     return this.names
   }
 }
 
+/** The target of a wikilink match; in a table the pipe is escaped (`Note\|alias`). */
+function wikilinkTarget(match: RegExpMatchArray): string {
+  return match[1]!.replace(/\\$/, '').trim()
+}
+
+/**
+ * The note without what must not be scanned for links and tags: the front
+ * matter, fenced code and inline code. Their characters are blanked rather
+ * than dropped, so that the lines after them keep their numbers.
+ */
+function scannable(text: string): string {
+  const blank = (code: string) => code.replace(/[^\n]/g, '')
+  const front = FRONTMATTER.exec(text)?.[0] ?? ''
+  const lines = text.slice(front.length).split('\n')
+  let fence: string | undefined
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (fence === undefined) {
+      const open = FENCE_OPEN.exec(line)
+      // A backtick fence cannot have backticks in its info string: that is inline code.
+      if (open && !(open[1]![0] === '`' && open[2]!.includes('`'))) {
+        fence = open[1]
+        lines[i] = ''
+      } else lines[i] = line.replace(INLINE_CODE, blank)
+      continue
+    }
+    const close = FENCE_CLOSE.exec(line)?.[1]
+    if (close && close[0] === fence[0] && close.length >= fence.length) fence = undefined
+    lines[i] = ''
+  }
+  return blank(front) + lines.join('\n')
+}
+
 function parse(text: string): Note {
-  const body = text.replace(FENCED_CODE, '')
+  const body = scannable(text)
   const tags = [...body.matchAll(TAG)].map((m) => m[1]!)
   const declared = FRONTMATTER.exec(text)?.[1]?.match(FRONTMATTER_TAGS)?.[1]
   if (declared) {
@@ -131,7 +184,7 @@ function parse(text: string): Note {
   }
   return {
     text,
-    links: [...new Set([...body.matchAll(WIKILINK)].map((m) => m[1]!.trim()))],
+    links: [...new Set([...body.matchAll(WIKILINK)].map(wikilinkTarget))],
     tags: [...new Set(tags)],
   }
 }

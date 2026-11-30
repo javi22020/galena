@@ -33,6 +33,11 @@ test('resolveLink matches whole names only', () => {
   expect(resolveLink('missing', [])).toBe(undefined)
 })
 
+test('resolveLink treats composed and decomposed letters as the same', () => {
+  expect(resolveLink('Café', ['Café.md'])).toBe('Café.md')
+  expect(resolveLink('Café', ['Café.md'])).toBe('Café.md')
+})
+
 test('parentOf is empty at the top of the vault', () => {
   expect(parentOf('a/b/Note.md')).toBe('a/b')
   expect(parentOf('Note.md')).toBe('')

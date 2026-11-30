@@ -21,10 +21,10 @@ export function linkTarget(inner: string): string {
  * otherwise the shortest note path that ends with the target.
  */
 export function resolveLink(target: string, notes: Iterable<string>): string | undefined {
-  const wanted = target.trim().replace(/\.md$/i, '').toLowerCase()
+  const wanted = target.trim().normalize('NFC').replace(/\.md$/i, '').toLowerCase()
   let best: string | undefined
   for (const path of notes) {
-    const bare = path.slice(0, -3).toLowerCase()
+    const bare = path.slice(0, -3).normalize('NFC').toLowerCase()
     if (bare === wanted) return path
     if (bare.endsWith(`/${wanted}`) && (!best || path.length < best.length)) best = path
   }
