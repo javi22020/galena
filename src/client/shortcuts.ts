@@ -202,7 +202,9 @@ export function ariaShortcut(id: ShortcutId, onMac = mac): string | undefined {
   const keys = keysOf(id)
   if (!keys) return undefined
   const { ctrl, meta, alt, shift } = modifiers(keys, onMac)
-  return [ctrl && 'Control', meta && 'Meta', alt && 'Alt', shift && 'Shift', keyName(keys.key)].filter(Boolean).join('+')
+  // Arrows keep their key names; the arrow symbols are for people.
+  const key = keys.key.startsWith('Arrow') ? keys.key : keyName(keys.key)
+  return [ctrl && 'Control', meta && 'Meta', alt && 'Alt', shift && 'Shift', key].filter(Boolean).join('+')
 }
 
 /** `shortcutLabel`, kept up to date as the user changes the shortcut. */
@@ -218,13 +220,27 @@ export function useAriaShortcut(id: ShortcutId): string | undefined {
 }
 
 /**
- * What each shortcut does right now; one handler per shortcut, the last one
- * set. A handler that returns false did nothing, and lets the keys through,
+ * What each shortcut does right now; the handler set last runs, and when it is
+ * removed the one before it takes over again. A handler that returns false did nothing, and lets the keys through,
  * to the browser or the system, as if the shortcut were not set.
  */
 type Handler = () => boolean | void
 
-const handlers = new Map<ShortcutId, Handler>()
+const handlers = new Map<ShortcutId, Handler[]>()
+
+/** Sets the handler of a shortcut; returns the function that removes it. */
+export function registerShortcut(id: ShortcutId, handler: Handler): () => void {
+  handlers.set(id, [...(handlers.get(id) ?? []), handler])
+  return () => {
+    // Only the last registration of this function goes, as each call to
+    // register is undone once; the same function may be registered twice.
+    const stack = [...(handlers.get(id) ?? [])]
+    const index = stack.lastIndexOf(handler)
+    if (index >= 0) stack.splice(index, 1)
+    if (stack.length) handlers.set(id, stack)
+    else handlers.delete(id)
+  }
+}
 
 /**
  * Has the shortcut run `run` while the component is mounted and `enabled`.
@@ -238,10 +254,7 @@ export function useShortcut(id: ShortcutId, run: Handler, { enabled = true }: { 
   useEffect(() => {
     if (!enabled) return
     const handler: Handler = () => latest.current()
-    handlers.set(id, handler)
-    return () => {
-      if (handlers.get(id) === handler) handlers.delete(id)
-    }
+    return registerShortcut(id, handler)
   }, [id, enabled])
 }
 
@@ -262,10 +275,10 @@ export function captureKeys(onKey: (event: KeyboardEvent) => boolean): () => voi
 }
 
 /** The handler of the shortcut a press is, if it has one now. */
-function handlerFor(event: KeyboardEvent): Handler | undefined {
-  for (const [id, handler] of handlers) {
+export function handlerFor(event: KeyboardEvent): Handler | undefined {
+  for (const [id, stack] of handlers) {
     const keys = keysOf(id)
-    if (keys && matches(event, keys)) return handler
+    if (keys && matches(event, keys)) return stack.at(-1)
   }
 }
 

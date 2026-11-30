@@ -46,8 +46,30 @@ function getHighlighter() {
     langs: [],
     engine: createJavaScriptRegexEngine({ forgiving: true }),
   })
+  // A failed load is not kept, so that the next block tries again.
+  highlighter.catch(() => {
+    highlighter = undefined
+  })
 
   return highlighter
+}
+
+// Languages being loaded, so that blocks asking for one together load it once.
+const loading = new Map<string, Promise<void>>()
+
+function ensureLanguage(shiki: HighlighterCore, lang: keyof typeof languages) {
+  if (shiki.getLoadedLanguages().includes(lang)) {
+    return Promise.resolve()
+  }
+
+  let pending = loading.get(lang)
+
+  if (!pending) {
+    pending = shiki.loadLanguage(languages[lang]).finally(() => loading.delete(lang))
+    loading.set(lang, pending)
+  }
+
+  return pending
 }
 
 function getLanguage(language: string) {
@@ -75,8 +97,8 @@ export async function loadHighlighter(language: string) {
 
   const shiki = await getHighlighter()
 
-  if (lang !== "ansi" && !shiki.getLoadedLanguages().includes(lang)) {
-    await shiki.loadLanguage(languages[lang])
+  if (lang !== "ansi") {
+    await ensureLanguage(shiki, lang)
   }
 
   return {
@@ -114,11 +136,4 @@ export async function loadHighlighter(language: string) {
       }
     },
   }
-}
-
-// Returns one React node per line, or null for a language that is not listed.
-export async function highlightCode(code: string, language: string) {
-  const highlighter = await loadHighlighter(language)
-
-  return highlighter ? highlighter.highlight(code).lines : null
 }
