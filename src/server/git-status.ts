@@ -69,6 +69,10 @@ export function parseStatus(output: string, prefix = ''): ParsedStatus {
         // Untracked files come one by one. A folder as such is a repository
         // of its own inside the vault, which is not for this one to commit.
         if (!record.endsWith('/')) add(record.slice(2), 'added')
+        break
+      default:
+        // `!` (ignored), or what a later git adds: not a change to show.
+        break
     }
   }
 

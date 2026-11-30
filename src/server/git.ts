@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { watch, type FSWatcher } from 'chokidar'
@@ -39,7 +39,15 @@ const NO_REPO = {
 
 /** How long a git command may take. A slow push fits; one that waits for a person does not. */
 const TIMEOUT = 120_000
+/** After asking a git that timed out to end, how long before it is killed. */
+const KILL_GRACE_MS = 5_000
 const REFRESH_MS = 300
+/** Most that a git command may print: far beyond any status or listing of a vault. */
+const MAX_OUTPUT = 256 * 1024 * 1024
+/** Most that is kept of what git says on stderr; it only has to explain a failure. */
+const MAX_STDERR = 1024 * 1024
+/** Largest version of a file that is read to show it: well above any note, and any image in one. */
+const MAX_FILE = 64 * 1024 * 1024
 /** What Git leaves in its folder while an operation it cannot finish alone is under way. */
 const UNFINISHED = ['rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG']
 /**
@@ -158,9 +166,12 @@ export class Git {
    */
   async conflict(rel: string): Promise<GitConflict> {
     const { path: file } = this.file(rel, 'conflict')
-    const kept = await this.stages(file)
-    const stage = (number: number) => (kept.has(number) ? this.blob(`:${number}:./${file}`) : null)
-    const [base, ours, theirs] = await Promise.all([stage(1), stage(2), stage(3)])
+    // Read in turn with the commands that change the index, not in between.
+    const [base, ours, theirs] = await this.serial(async () => {
+      const kept = await this.stages(file)
+      const stage = (number: number) => (kept.has(number) ? this.blob(`:${number}:./${file}`) : null)
+      return Promise.all([stage(1), stage(2), stage(3)])
+    })
     const whole = { binary: false, settled: false }
     if (isBinary(ours) || isBinary(theirs)) return { ...whole, local: null, incoming: null, binary: true }
     if (!ours || !theirs) {
@@ -168,7 +179,7 @@ export class Git {
     }
     // Git leaves markers around each conflict in the file itself. One without
     // them has been settled already, in the editor or anywhere else.
-    const disk = await readFile(this.resolve(file), 'utf8').catch(() => null)
+    const disk = await readFile(await this.confined(file), 'utf8').catch(missingAsNull)
     const settled = disk !== null && !/^<{7}( |$)/m.test(disk)
 
     const dir = await mkdtemp(path.join(tmpdir(), 'galena-merge-'))
@@ -270,21 +281,32 @@ export class Git {
         throw new HttpError(409, 'Resolve the conflict instead of discarding it')
       }
       const committed: string[] = []
+      let head: Promise<boolean> | undefined
+      const born = () => (head ??= this.hasRef('HEAD'))
       for (const [index, file] of files.entries()) {
         const abs = this.resolve(file.path)
         // The index keeps two files of the same name, discarded together, apart.
         const kept = await this.workspace.vault.trashPath(`${index}-${path.basename(abs)}`)
-        if (file.status === 'added') {
+        // A file the last commit does not have, though git calls it deleted
+        // (added to the index, then removed from disk), has nothing to go back
+        // to either; nor has any file where there is no commit yet.
+        const known = file.status === 'deleted' ? await this.hasRef(`HEAD:./${file.path}`) : await born()
+        if (file.status === 'added' || !known) {
           // Never committed: all there is to do is to forget the file and move it away.
           await this.git(['rm', '-q', '--cached', '--ignore-unmatch', '--', file.path])
           await rename(abs, kept).catch(ignoreMissing)
         } else {
+          await this.confined(file.path)
           await copyFile(abs, kept).catch(ignoreMissing)
           committed.push(file.path, ...(file.from ? [file.from] : []))
         }
       }
       if (committed.length) {
-        await this.git(['restore', '--source=HEAD', '--staged', '--worktree', '--', ...committed])
+        // Through a file rather than the command line, which a long list would overflow.
+        await this.git(
+          ['restore', '--source=HEAD', '--staged', '--worktree', '--pathspec-from-file=-', '--pathspec-file-nul'],
+          committed.join('\0'),
+        )
       }
     })
   }
@@ -299,7 +321,7 @@ export class Git {
       if (this.status.state !== 'ready') this.require('merging')
       const { path: file } = this.file(rel, 'conflict')
       if ('content' in resolution) {
-        const abs = this.resolve(file)
+        const abs = await this.confined(file)
         await mkdir(path.dirname(abs), { recursive: true })
         await writeFile(abs, resolution.content)
       } else if (resolution.side !== 'disk') {
@@ -329,7 +351,11 @@ export class Git {
       if (this.status.files.some((file) => file.status === 'conflict')) {
         throw new HttpError(409, 'Some conflicts are not resolved yet')
       }
-      await this.git(['commit', '-q', '--no-edit'])
+      // What the merge brought in from outside the vault is part of it; only
+      // what was staged there on top is left out.
+      const merged = new Set(await this.outsideVault(['diff', '--name-only', 'HEAD...MERGE_HEAD']))
+      const outside = (await this.outsideVault(['diff', '--cached', '--name-only'])).filter((file) => !merged.has(file))
+      await this.commitWithout(outside, ['commit', '-q', '--no-edit'])
     })
   }
 
@@ -356,8 +382,16 @@ export class Git {
     // "Stop tracking" does with `.galena/`: the commit is made from a copy of
     // the index without them, and they stay staged in the real one.
     const outside = await this.outsideVault(['diff', '--cached', '--name-only'])
+    await this.commitWithout(outside, ['commit', '-q', '-F', '-'], text)
+  }
+
+  /**
+   * Runs a `git commit` that leaves out the given files, which are staged
+   * outside the vault, as they are in the real index.
+   */
+  private async commitWithout(outside: string[], command: string[], input?: string): Promise<void> {
     if (!outside.length) {
-      await this.git(['commit', '-q', '-F', '-'], text)
+      await this.git(command, input)
       return
     }
     const { dir: gitDir, prefix } = this.repo!
@@ -370,7 +404,7 @@ export class Git {
       const up = '../'.repeat(prefix.split('/').filter(Boolean).length)
       const paths = outside.map((file) => up + file).join('\0')
       await this.git(['reset', '-q', '--pathspec-from-file=-', '--pathspec-file-nul'], paths, env)
-      await this.git(['commit', '-q', '-F', '-'], text, env)
+      await this.git(command, input, env)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -498,9 +532,20 @@ export class Git {
   private async version(file: GitFile, side: 'before' | 'after'): Promise<Buffer<ArrayBuffer> | null> {
     // A file that is not in the last commit after all just shows as new.
     if (side === 'before') {
-      return file.status === 'added' ? null : this.blob(`HEAD:./${file.from ?? file.path}`).catch(() => null)
+      const object = `HEAD:./${file.from ?? file.path}`
+      return file.status === 'added' || !(await this.hasRef(object)) ? null : this.blob(object)
     }
-    return file.status === 'deleted' ? null : readFile(this.resolve(file.path)).catch(() => null)
+    if (file.status === 'deleted') return null
+    try {
+      const abs = await this.confined(file.path)
+      const info = await stat(abs)
+      // A folder where a file is listed, such as a submodule, has no content.
+      if (info.isDirectory()) return null
+      if (info.size > MAX_FILE) throw tooLarge()
+      return await readFile(abs)
+    } catch (error) {
+      return missingAsNull(error)
+    }
   }
 
   /** The changed file at a path the browser sent; nothing else can be touched. */
@@ -508,6 +553,11 @@ export class Git {
     const file = this.status.files.find((candidate) => candidate.path === rel)
     if (!file || (status && file.status !== status)) throw new HttpError(404, `Not a changed file: ${rel}`)
     return file
+  }
+
+  /** Like `resolve`, but also refuses a symbolic link that leads out of the vault. */
+  private async confined(rel: string): Promise<string> {
+    return this.workspace.vault.confined(this.resolve(rel))
   }
 
   private resolve(rel: string): string {
@@ -669,7 +719,9 @@ export class Git {
 
   /** A file as a commit or the index has it: `HEAD:./a.md`, `:2:./a.md`. */
   private async blob(object: string): Promise<Buffer<ArrayBuffer>> {
-    const result = await run(this.cwd, ['show', object])
+    const result = await run(this.cwd, ['show', object], undefined, undefined, MAX_FILE).catch((error) => {
+      throw error instanceof HttpError && error.status === 413 ? tooLarge() : error
+    })
     if (result.code === 0) return result.stdout
     throw new HttpError(409, failureText('show', result.stderr))
   }
@@ -710,9 +762,16 @@ for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete ENV[na
  * Arguments are never read by a shell, and paths are passed after `--`.
  * Git can still end up waiting for someone: ssh asking for a passphrase, a
  * hook, a signing key. Since the commands run one at a time, the one that
- * waits is ended after a while rather than left to hold up all the others.
+ * waits is ended after a while rather than left to hold up all the others;
+ * the same goes for one that prints more than `limit` bytes.
  */
-function run(cwd: string, args: string[], input?: string, env?: NodeJS.ProcessEnv): Promise<Output> {
+function run(
+  cwd: string,
+  args: string[],
+  input?: string,
+  env?: NodeJS.ProcessEnv,
+  limit = MAX_OUTPUT,
+): Promise<Output> {
   return new Promise((resolve, reject) => {
     const proc = spawn('git', args, {
       cwd,
@@ -721,22 +780,39 @@ function run(cwd: string, args: string[], input?: string, env?: NodeJS.ProcessEn
       windowsHide: true,
     })
     const stdout: Buffer[] = []
+    let size = 0
     let stderr = ''
+    let killer: NodeJS.Timeout | undefined
+    // Asks git to end, and kills it if it ignores that: a hook or ssh may.
+    const stop = () => {
+      proc.kill()
+      killer ??= setTimeout(() => proc.kill('SIGKILL'), KILL_GRACE_MS)
+    }
     // Rejects without waiting for the process to close: what it was waiting
     // for (a hook, ssh) can outlive it, and keeps its output open meanwhile.
     const timer = setTimeout(() => {
-      proc.kill()
+      stop()
       const hint = 'if it needs a password or a passphrase, run it once in a terminal'
       reject(new HttpError(502, `git ${commandOf(args)} did not finish in time; ${hint}`))
     }, TIMEOUT)
-    proc.stdout!.on('data', (chunk: Buffer) => stdout.push(chunk))
-    proc.stderr!.on('data', (chunk) => (stderr += chunk))
+    proc.stdout!.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > limit) {
+        stop()
+        reject(new HttpError(413, `git ${commandOf(args)} printed too much`))
+      } else stdout.push(chunk)
+    })
+    proc.stderr!.on('data', (chunk) => {
+      if (stderr.length < MAX_STDERR) stderr += chunk
+    })
     proc.once('error', (error) => {
       clearTimeout(timer)
+      clearTimeout(killer)
       reject(error)
     })
     proc.once('close', (code) => {
       clearTimeout(timer)
+      clearTimeout(killer)
       resolve({ code: code ?? 1, stdout: Buffer.concat(stdout), stderr })
     })
     proc.stdin?.on('error', () => {}) // git may exit without reading it
@@ -763,4 +839,14 @@ async function hasRepository(dir: string): Promise<boolean> {
 
 function ignoreMissing(error: unknown): void {
   if (!hasCode(error, 'ENOENT')) throw error
+}
+
+/** For a file that may not be there: only that is null, any other failure is still one. */
+function missingAsNull(error: unknown): null {
+  ignoreMissing(error)
+  return null
+}
+
+function tooLarge(): HttpError {
+  return new HttpError(413, 'This file is too large to show')
 }
