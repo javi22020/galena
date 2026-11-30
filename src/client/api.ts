@@ -29,6 +29,13 @@ export class ApiError extends Error {
   }
 }
 
+/** The message of a failed response: the server's own, else the status line, else the bare code. */
+export function errorMessage(data: unknown, response: { status: number; statusText: string }): string {
+  const error = typeof data === 'object' && data !== null ? (data as { error?: unknown }).error : undefined
+  if (typeof error === 'string' && error) return error
+  return response.statusText || `HTTP ${response.status}`
+}
+
 /** A file in the body is sent as it is; anything else as JSON. */
 async function request<T = void>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const json = body !== undefined && !(body instanceof Blob)
@@ -39,7 +46,7 @@ async function request<T = void>(method: string, path: string, body?: unknown, s
     signal,
   })
   const data = await response.json().catch(() => ({}))
-  if (!response.ok) throw new ApiError(response.status, data.error ?? response.statusText)
+  if (!response.ok) throw new ApiError(response.status, errorMessage(data, response))
   return data as T
 }
 
