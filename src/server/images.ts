@@ -38,7 +38,7 @@ export function imageHeaders(path: string): Record<string, string> {
   return {
     'content-type': type,
     'x-content-type-options': 'nosniff',
-    'content-security-policy': 'sandbox',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
     'cache-control': 'no-cache',
   }
 }
@@ -51,6 +51,7 @@ export function imageHeaders(path: string): Record<string, string> {
  */
 export async function saveImage(vault: Vault, name: string, bytes: Uint8Array): Promise<string> {
   if (!imageType(name)) throw new HttpError(415, 'Only PNG, JPEG, GIF, WEBP and SVG images can be added')
+  if (bytes.length === 0) throw new HttpError(400, 'The image is empty')
   const dot = name.lastIndexOf('.')
   // Accents written apart from their letters (as macOS names files) are letters too.
   const safe = name.slice(0, dot).normalize('NFC').replace(/[^\p{L}\p{N}_-]+/gu, '-')
@@ -58,7 +59,7 @@ export async function saveImage(vault: Vault, name: string, bytes: Uint8Array): 
   const base = Array.from(safe).slice(0, 60).join('').replace(/^-+|-+$/g, '') || 'image'
   const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 8)
   const rel = `assets/${base}-${hash}${name.slice(dot).toLowerCase()}`
-  const abs = vault.resolve(rel)
+  const abs = await vault.checked(rel, false)
   // Written apart and moved into place, so the image is never there half
   // written. Its name says what is in it: one already there is the same image.
   const part = path.join(vault.configDir, `${randomUUID()}.part`)

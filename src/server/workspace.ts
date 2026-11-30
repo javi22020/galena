@@ -7,7 +7,7 @@ import { Git } from './git'
 import { imageType } from './images'
 import { NoteIndex } from './notes'
 import { Sessions } from './sessions'
-import { readJson, writeJson } from './util'
+import { errorMessage, readJson, writeJson } from './util'
 import { Vault } from './vault'
 
 export type Broadcast = (event: ServerEvent) => void
@@ -19,6 +19,7 @@ export class Workspace {
   readonly git: Git
   settings = defaultSettings
   private watcher?: FSWatcher
+  private closed = false
   private settingsFile: string
 
   private constructor(
@@ -33,7 +34,13 @@ export class Workspace {
 
   static async open(dir: string, broadcast: Broadcast): Promise<Workspace> {
     const workspace = new Workspace(await Vault.open(dir), broadcast)
-    workspace.settings = normalize(await readJson(workspace.settingsFile, {}))
+    // Settings that cannot be read stop the vault from opening, rather than
+    // being reset and overwritten; the error must say which file to fix.
+    workspace.settings = normalize(
+      await readJson(workspace.settingsFile, {}).catch((error) => {
+        throw new Error(`Could not read ${workspace.settingsFile}: ${errorMessage(error)}`)
+      }),
+    )
     await Promise.all([workspace.index.build(), workspace.sessions.load()])
     // Where agent writes used to wait for review, with the notes as they were before.
     // Left behind if it cannot be deleted (locked, say): nothing reads it any more.
@@ -45,6 +52,7 @@ export class Workspace {
   }
 
   async close(): Promise<void> {
+    this.closed = true
     await Promise.all([this.watcher?.close(), this.sessions.close(), this.git.close()])
   }
 
@@ -77,13 +85,20 @@ export class Workspace {
       if (event === 'all' || event === 'ready' || event === 'raw' || event === 'error') return
       this.git.schedule()
       if (path.basename(abs) === '.gitignore') return // a hidden path, which the vault refuses
-      const rel = this.vault.relative(abs)
+      if (path.relative(root, abs) === '') return // the vault folder itself is not an entry
+      let rel: string
+      try {
+        rel = this.vault.relative(abs)
+      } catch {
+        return // a name the vault refuses, such as one Windows reserves
+      }
       const isDir = event === 'addDir' || event === 'unlinkDir'
-      const isNote = !isDir && rel.endsWith('.md')
+      const isNote = !isDir && /\.md$/i.test(rel)
       // Images are not indexed, but the explorer lists them.
       if (!isDir && !isNote && !imageType(rel)) return
       queue = queue
         .then(async () => {
+          if (this.closed) return
           if (event === 'unlink') this.index.remove(rel)
           else if (isNote) await this.index.update(rel)
           this.broadcast({ type: 'fs', event, path: rel })
