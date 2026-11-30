@@ -234,8 +234,9 @@ export async function startDictation(target: DictationTarget): Promise<void> {
   void context.resume().catch(() => {})
   let stream: MediaStream
   try {
+    // Echo cancellation mutes the first seconds of speech.
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true },
     })
   } catch (error) {
     void context.close().catch(() => {})
