@@ -745,7 +745,7 @@ export class Git {
  * terminal Galena was started from, where nobody is looking, and it takes
  * paths literally rather than as patterns.
  */
-const ENV: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' }
+export const ENV: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' }
 // Set by a hook or a wrapper Galena was started from, these would send every
 // command to some other repository than the vault's.
 for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete ENV[name]

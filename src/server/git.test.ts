@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { Git } from './git'
+import { ENV, Git } from './git'
 import { Vault } from './vault'
 import type { Workspace } from './workspace'
 
@@ -21,8 +21,10 @@ afterEach(async () => {
 })
 
 function sh(cwd: string, ...args: string[]): string {
+  // As Galena runs it: a GIT_DIR set by a hook must not send these commands to another repository.
   return execFileSync('git', args, {
     cwd,
+    env: ENV,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   })
