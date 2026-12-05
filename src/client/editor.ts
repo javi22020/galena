@@ -1,8 +1,10 @@
 import { EditorState, type ChangeSpec, type Text } from '@codemirror/state'
 import { EditorView, type ViewUpdate } from '@codemirror/view'
+import { serial } from '../shared/serial'
 import { api } from './api'
 import { lineWrap, noteExtensions } from './codemirror'
 import { spaced } from './lib/utils'
+import { redrawPreview } from './preview'
 import type { PickedText } from './selection'
 import {
   addToChat,
@@ -39,6 +41,7 @@ export class NoteEditor {
   /** The tab that should end up on screen; differs from `shown` while it loads. */
   private wanted: number | null = null
   private saveTimer?: number
+  private writes = serial()
   private unsubscribe: (() => void)[]
   private hooks: typeof editorHooks = { flush: () => this.save(), insert: (text) => this.insert(text) }
 
@@ -78,13 +81,18 @@ export class NoteEditor {
    * Writes the note on screen to disk if it has unsaved edits. False if they
    * are still unsaved: the write failed, or a conflict has to be settled first.
    */
-  async save(): Promise<boolean> {
+  save(): Promise<boolean> {
     clearTimeout(this.saveTimer)
     const id = this.shown
+    // After the writes still under way: until they land, what is on disk is not known.
+    return id === null ? Promise.resolve(true) : this.writes(() => this.write(id))
+  }
+
+  private async write(id: number): Promise<boolean> {
     const tab = tabById(id)
-    const previous = id === null ? undefined : this.saved.get(id)
-    if (id === null || !tab || !previous) return true
-    const doc = this.view.state.doc
+    const previous = this.saved.get(id)
+    const doc = this.docOf(id)
+    if (!tab || !previous || !doc) return true
     if (tab.conflict) return doc.eq(previous)
     if (doc.eq(previous)) return true
 
@@ -135,7 +143,9 @@ export class NoteEditor {
   /** Image links are drawn against the note's path, so a move needs the note drawn again. */
   private redrawIfMoved(tabs: Tab[], previous: Tab[]): void {
     const now = tabs.find((tab) => tab.id === this.shown)
-    if (now && now.path !== previous.find((tab) => tab.id === now.id)?.path) this.view.dispatch({})
+    if (now && now.path !== previous.find((tab) => tab.id === now.id)?.path) {
+      this.view.dispatch({ effects: redrawPreview.of(null) })
+    }
   }
 
   private async show(id: number | null): Promise<void> {

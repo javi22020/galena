@@ -188,6 +188,25 @@ test('an unreadable list of recent vaults starts over instead of keeping vaults 
   }
 })
 
+test('a vault opens even when the list of recent vaults cannot be saved', async () => {
+  const dir = path.join(scratch, 'recents-unwritable')
+  const recents = path.join(scratch, 'config', 'galena', 'recents.json')
+  await mkdir(dir)
+  await rm(recents, { force: true })
+  await mkdir(path.join(recents, 'in-the-way'), { recursive: true }) // a folder cannot be written over
+  const galena = await createGalena({})
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    expect((await open(galena, dir)).status).toBe(200)
+    const state = await (await galena.app.request('/api/state', { headers: { host } })).json()
+    expect(state.vault.path).toBe(dir)
+  } finally {
+    await galena.close()
+    error.mockRestore()
+    await rm(recents, { recursive: true })
+  }
+})
+
 test('when a vault cannot be opened, none is left open and the error is the one reported', async () => {
   const good = path.join(scratch, 'was-open')
   const bad = path.join(scratch, 'broken')

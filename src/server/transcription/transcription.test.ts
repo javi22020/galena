@@ -396,13 +396,16 @@ test('changes made at the same time are all kept', async () => {
   expect(await transcription.state()).toMatchObject({ configured: true, model: MODEL })
 })
 
-test('a damaged settings file is logged and read as empty, so the app still loads', async () => {
+test('a damaged settings file is read as empty, so the app still loads, but is not written over', async () => {
   const damaged = path.join(scratch, 'damaged.json')
   await writeFile(damaged, '{ not json')
   const error = vi.spyOn(console, 'error').mockImplementation(() => {})
   try {
-    expect(await new Transcription(damaged).state()).toMatchObject({ configured: false, model: null })
+    const transcription = new Transcription(damaged)
+    expect(await transcription.state()).toMatchObject({ configured: false, model: null })
     expect(error).toHaveBeenCalled()
+    await expect(transcription.update({ model: MODEL })).rejects.toThrow(`Could not read ${damaged}`)
+    expect(await readFile(damaged, 'utf8')).toBe('{ not json')
   } finally {
     error.mockRestore()
   }

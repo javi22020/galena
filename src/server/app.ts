@@ -96,10 +96,11 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
       await closeWorkspace()
       workspace = await Workspace.open(dir, broadcast)
       const { root } = workspace.vault
+      // The vault is open by now: a list that cannot be kept does not undo that.
       await recentsExclusively(async () => {
         const recents = await readRecents()
         await writeJson(RECENTS_FILE, [root, ...recents.filter((r) => r !== root)].slice(0, 10))
-      })
+      }).catch((error) => console.error('Could not save the recent vaults:', error))
     })
   if (options.vault) await openVault(options.vault)
 

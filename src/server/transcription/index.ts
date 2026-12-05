@@ -8,7 +8,8 @@
 
 import path from 'node:path'
 import type { TranscriptionModel, TranscriptionState } from '../../shared/types'
-import { configDir, HttpError, readJson, writeJson } from '../util'
+import { serial } from '../../shared/serial'
+import { configDir, errorMessage, HttpError, readJson, writeJson } from '../util'
 import { gemini } from './gemini'
 import type { TranscriptionProvider } from './provider'
 
@@ -30,7 +31,7 @@ function text(value: unknown): string | undefined {
 
 export class Transcription {
   /** Changes one at a time: each reads the file, waits for the provider, and writes it back. */
-  private queue: Promise<unknown> = Promise.resolve()
+  private queue = serial()
 
   constructor(private readonly file = path.join(configDir, 'transcription.json')) {}
 
@@ -50,13 +51,11 @@ export class Transcription {
    * A new key is checked with the provider first, so a wrong one is never stored.
    */
   update(change: { key?: string | null; model?: string | null }): Promise<TranscriptionState> {
-    const result = this.queue.then(() => this.apply(change))
-    this.queue = result.catch(() => {})
-    return result
+    return this.queue(() => this.apply(change))
   }
 
   private async apply(change: { key?: string | null; model?: string | null }): Promise<TranscriptionState> {
-    const { stored, provider, saved } = await this.load()
+    const { stored, provider, saved } = await this.load(true)
     const next = { ...saved }
     if (change.key === null) next.key = undefined
     else if (change.key !== undefined) {
@@ -92,12 +91,16 @@ export class Transcription {
     return provider.transcribe({ key: saved.key, model: saved.model, audio, mimeType, signal })
   }
 
-  private async load() {
-    // A damaged file counts as empty: it must not keep the app from loading.
-    const stored = await readJson<Stored>(this.file, {}).catch((error) => {
-      console.error(`Could not read ${this.file}:`, error)
-      return {} as Stored
-    })
+  /** A damaged file reads as empty, so the app still loads, but is never written over. */
+  private async load(forWrite = false) {
+    const stored: Stored = await readJson<unknown>(this.file, {}).then(
+      (value) => (value && typeof value === 'object' ? value : {}),
+      (error) => {
+        if (forWrite) throw new Error(`Could not read ${this.file}: ${errorMessage(error)}`)
+        console.error(`Could not read ${this.file}:`, error)
+        return {}
+      },
+    )
     const provider = providers.find((p) => p.id === stored.provider) ?? providers[0]!
     const raw = stored.providers?.[provider.id]
     const saved = { key: text(raw?.key), model: text(raw?.model) }

@@ -4,7 +4,7 @@
 // Nested numbered items also show the numbers of the items they belong to.
 
 import { syntaxTree } from '@codemirror/language'
-import { Prec, StateField, type EditorState, type Extension, type Range } from '@codemirror/state'
+import { Prec, StateEffect, StateField, type EditorState, type Extension, type Range } from '@codemirror/state'
 import {
   Decoration,
   EditorView,
@@ -370,11 +370,15 @@ function blockDecorations(state: EditorState): DecorationSet {
   return Decoration.set(ranges)
 }
 
+/** Draws the blocks again, as when the note moved and its images resolve elsewhere. */
+export const redrawPreview = StateEffect.define<null>()
+
 const blockPreview = StateField.define<DecorationSet>({
   create: blockDecorations,
   update(decorations, transaction) {
     const parsed = syntaxTree(transaction.startState) !== syntaxTree(transaction.state)
-    return transaction.docChanged || transaction.selection || parsed
+    const redraw = transaction.effects.some((effect) => effect.is(redrawPreview))
+    return transaction.docChanged || transaction.selection || parsed || redraw
       ? blockDecorations(transaction.state)
       : decorations
   },

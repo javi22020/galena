@@ -454,6 +454,18 @@ test('closing the vault cancels the turn under way and leaves no idle timer behi
   expect(await stored()).toMatchObject({ meta: { title: 'Write a note' } })
 })
 
+test('a chat that cannot be saved as the vault closes does not keep it from closing', async () => {
+  const items = [{ type: 'user' as const, text: 'Hi', context: [] }]
+  const { session } = chat(undefined, { items }, dir) // a folder, which a file cannot replace
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    await session.close()
+    expect(error).toHaveBeenCalledWith('Could not save session:', expect.any(Error))
+  } finally {
+    error.mockRestore()
+  }
+})
+
 test('a turn that ends while the vault closes does not leave the idle timer armed', async () => {
   const { fake } = working()
   const { session } = chat(await hostOf(fake), {}, path.join(dir, 'chat.json'))

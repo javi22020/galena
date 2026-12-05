@@ -403,7 +403,8 @@ export class Session {
     // Taken before anything else can change the chat: what happens after is not kept.
     const saved = this.save()
     this.ended = true
-    await saved
+    // Not kept, but the vault still closes and its agents are still stopped.
+    await saved.catch((error) => console.error('Could not save session:', error))
   }
 
   onUpdate(update: SessionUpdate): void {
