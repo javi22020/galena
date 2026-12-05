@@ -134,6 +134,12 @@ export function spawnAgent(
     stop() {
       if (proc.exitCode !== null || proc.signalCode !== null) return
       proc.stdin.end()
+      // On Windows the process is cmd.exe: only taking down its whole tree stops the agent too.
+      if (process.platform === 'win32' && proc.pid) {
+        spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true })
+          .once('error', () => proc.kill())
+        return
+      }
       proc.kill()
       // An agent that ignores the request is killed.
       const timer = setTimeout(() => proc.kill('SIGKILL'), stopGraceMs).unref()

@@ -17,7 +17,7 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*?)\r?$/
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t\r]*$/
 // A run of backticks closed by a run of the same length.
 const INLINE_CODE = /(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)/g
-const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/
+const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/
 const FRONTMATTER_TAGS = /^tags:[ \t]*(.*(?:\r?\n[ \t]*-.*)*)/m
 
 /** In-memory index of every note: wikilinks, tags and text for searching. */
@@ -145,8 +145,8 @@ function wikilinkTarget(match: RegExpMatchArray): string {
 
 /**
  * The note without what must not be scanned for links and tags: the front
- * matter, fenced code and inline code. Their characters are blanked rather
- * than dropped, so that the lines after them keep their numbers.
+ * matter, fenced code and inline code. Only their line breaks are kept, so
+ * that the lines after them keep their numbers.
  */
 function scannable(text: string): string {
   const blank = (code: string) => code.replace(/[^\n]/g, '')

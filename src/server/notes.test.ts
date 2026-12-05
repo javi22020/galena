@@ -51,6 +51,8 @@ test('tags are read from the front matter, however the list is written', async (
   ])
   // A note saved on Windows.
   expect(await tagsOf('---\r\ntags:\r\n  - alpha\r\n  - beta\r\n---\r\n')).toStrictEqual(['alpha', 'beta'])
+  // One that starts with a byte order mark, as some Windows editors write.
+  expect(await tagsOf('\uFEFF---\ntags: [alpha]\n---\n')).toStrictEqual(['alpha'])
 })
 
 test('a tag given twice counts once, and `tags:` outside the front matter is text', async () => {

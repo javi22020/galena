@@ -94,13 +94,14 @@ class Recording {
     return Math.sqrt(sum / this.samples.length)
   }
 
+  // Between two pieces the recorder is briefly inactive: the next one starts paused.
   pause(): void {
-    this.recorder.pause()
+    if (this.recorder.state === 'recording') this.recorder.pause()
   }
 
   resume(): void {
     this.lastTick = performance.now()
-    this.recorder.resume()
+    if (this.recorder.state === 'paused') this.recorder.resume()
     // A click: the moment a browser lets a suspended context start.
     void this.context.resume().catch(() => {})
   }
@@ -140,6 +141,8 @@ class Recording {
     this.recorder = new MediaRecorder(this.stream, { mimeType: this.mimeType, audioBitsPerSecond: BITS_PER_SECOND })
     this.recorder.addEventListener('dataavailable', (event) => chunks.push(event.data))
     this.recorder.start()
+    // Paused while the last piece was being ended.
+    if (useDictation.getState().status === 'paused') this.recorder.pause()
   }
 
   /** Stops the piece being recorded and sends it off; resolves once it is sent. */

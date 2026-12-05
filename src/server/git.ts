@@ -43,11 +43,11 @@ const TIMEOUT = 120_000
 const KILL_GRACE_MS = 5_000
 const REFRESH_MS = 300
 /** Most that a git command may print: far beyond any status or listing of a vault. */
-const MAX_OUTPUT = 256 * 1024 * 1024
+const MAX_OUTPUT = 64 * 1024 * 1024
 /** Most that is kept of what git says on stderr; it only has to explain a failure. */
 const MAX_STDERR = 1024 * 1024
 /** Largest version of a file that is read to show it: well above any note, and any image in one. */
-const MAX_FILE = 64 * 1024 * 1024
+const MAX_FILE = MAX_OUTPUT
 /** What Git leaves in its folder while an operation it cannot finish alone is under way. */
 const UNFINISHED = ['rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG']
 /**
@@ -719,7 +719,7 @@ export class Git {
 
   /** A file as a commit or the index has it: `HEAD:./a.md`, `:2:./a.md`. */
   private async blob(object: string): Promise<Buffer<ArrayBuffer>> {
-    const result = await run(this.cwd, ['show', object], undefined, undefined, MAX_FILE).catch((error) => {
+    const result = await run(this.cwd, ['show', object]).catch((error) => {
       throw error instanceof HttpError && error.status === 413 ? tooLarge() : error
     })
     if (result.code === 0) return result.stdout
@@ -763,14 +763,13 @@ for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete ENV[na
  * Git can still end up waiting for someone: ssh asking for a passphrase, a
  * hook, a signing key. Since the commands run one at a time, the one that
  * waits is ended after a while rather than left to hold up all the others;
- * the same goes for one that prints more than `limit` bytes.
+ * the same goes for one that prints more than `MAX_OUTPUT` bytes.
  */
 function run(
   cwd: string,
   args: string[],
   input?: string,
   env?: NodeJS.ProcessEnv,
-  limit = MAX_OUTPUT,
 ): Promise<Output> {
   return new Promise((resolve, reject) => {
     const proc = spawn('git', args, {
@@ -797,7 +796,7 @@ function run(
     }, TIMEOUT)
     proc.stdout!.on('data', (chunk: Buffer) => {
       size += chunk.length
-      if (size > limit) {
+      if (size > MAX_OUTPUT) {
         stop()
         reject(new HttpError(413, `git ${commandOf(args)} printed too much`))
       } else stdout.push(chunk)

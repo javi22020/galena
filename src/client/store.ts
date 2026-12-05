@@ -214,11 +214,15 @@ export function sync(): Promise<void> {
     return syncing
   }
   syncing = (async () => {
-    do {
-      syncAgain = false
-      await load()
-    } while (syncAgain)
-  })().finally(() => (syncing = undefined))
+    try {
+      do {
+        syncAgain = false
+        await load()
+      } while (syncAgain)
+    } finally {
+      syncing = undefined // at once, or a call in between would wait for a pass that is over
+    }
+  })()
   return syncing
 }
 
@@ -228,6 +232,10 @@ async function load(): Promise<void> {
   try {
     const state = await api.state()
     if (!state.vault) return set({ phase: 'home', ...state })
+    // Listening before loading, so that nothing that happens meanwhile is missed.
+    // The chat on screen is stale from here on; its live events wait for its new snapshot.
+    set({ chat: null })
+    connect()
     const [entries, settings, sessions, transcription] = await Promise.all([
       api.tree(),
       api.settings(),
@@ -235,7 +243,6 @@ async function load(): Promise<void> {
       api.transcription(),
     ])
     const agentId = get().agentId in settings.agents ? get().agentId : firstAgent(settings)
-    // The chat on screen is stale from here on; live events wait for its new snapshot.
     set({
       phase: 'workspace',
       ...state,
@@ -244,10 +251,8 @@ async function load(): Promise<void> {
       sessions,
       transcription,
       agentId,
-      chat: null,
       fsTick: get().fsTick + 1,
     })
-    connect()
     refreshGit()
     // Open notes may have changed while the connection was down.
     const notes = new Set(entries.map((entry) => entry.path))
@@ -405,7 +410,8 @@ export async function newNote(): Promise<void> {
       return await createEntry(path, 'file')
     } catch (error) {
       // `entries` lags behind the disk: a name that looked free may just have been taken.
-      if (!(error instanceof ApiError && error.status === 409) || attempt >= MAX_NAME_TRIES) throw error
+      const nameTaken = error instanceof ApiError && error.status === 409 && error.message.startsWith('Already exists')
+      if (!nameTaken || attempt >= MAX_NAME_TRIES) throw error
       taken.add(path)
     }
   }
