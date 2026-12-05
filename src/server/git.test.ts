@@ -21,7 +21,7 @@ afterEach(async () => {
 })
 
 function sh(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], {
+  return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -53,6 +53,10 @@ async function repo(name = 'repo'): Promise<string> {
   const dir = path.join(scratch, name)
   await mkdir(dir, { recursive: true })
   sh(dir, 'init', '-q', '-b', 'main')
+  // In the repository, not in each command: Galena commits in it too, and CI has no identity of its own.
+  sh(dir, 'config', 'user.name', 't')
+  sh(dir, 'config', 'user.email', 't@t')
+  sh(dir, 'config', 'commit.gpgsign', 'false')
   return dir
 }
 
