@@ -28,7 +28,6 @@ import {
   moveTabs,
   parseServerEvent,
   pathAfterMove,
-  revertMove,
   socketUrl,
   untitledPath,
 } from './store-logic'
@@ -413,7 +412,8 @@ export async function movePath(from: string, to: string): Promise<void> {
   try {
     await api.move(from, to)
   } catch (error) {
-    set({ tabs: revertMove(get().tabs, from, to) })
+    // Moved back, leaving alone what happened to the other tabs meanwhile.
+    set({ tabs: moveTabs(get().tabs, to, from) })
     throw error
   }
 }

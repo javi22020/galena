@@ -51,14 +51,6 @@ export function moveTabs<T extends { path: string }>(tabs: T[], from: string, to
 }
 
 /**
- * Undoes a move on the tabs it changed, leaving alone what happened to the
- * others (opened, closed, edited) while the request was running.
- */
-export function revertMove<T extends { path: string }>(tabs: T[], from: string, to: string): T[] {
-  return moveTabs(tabs, to, from)
-}
-
-/**
  * What the vault may have done to the open notes while the connection was
  * down, as fs events, so that the editor treats them like live ones.
  */

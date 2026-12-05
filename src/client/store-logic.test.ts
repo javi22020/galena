@@ -7,7 +7,6 @@ import {
   moveTabs,
   parseServerEvent,
   pathAfterMove,
-  revertMove,
   socketUrl,
   unsentText,
   untitledPath,
@@ -64,7 +63,7 @@ test('a failed move reverts only the tabs it moved', () => {
   expect(moved[1]).toBe(tabs[1])
   // A tab was opened and another closed while the request ran.
   const meanwhile = [moved[0]!, { id: 3, path: 'opened.md' }]
-  expect(revertMove(meanwhile, 'dir', 'new')).toEqual([
+  expect(moveTabs(meanwhile, 'new', 'dir')).toEqual([
     { id: 1, path: 'dir/a.md' },
     { id: 3, path: 'opened.md' },
   ])

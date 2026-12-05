@@ -35,13 +35,18 @@ const main = defineCommand({
     // A fixed port keeps the address bookmarkable. Only the default one gives
     // way to a free port when it is taken (by another Galena, say).
     let fallback = args.port === undefined
-    const port = fallback ? DEFAULT_PORT : parsePort(String(args.port))
+    const port = args.port === undefined ? DEFAULT_PORT : parsePort(args.port)
     if (port === null) fail(`Invalid port: ${args.port}`)
 
     const galena = await createGalena({
       vault: args.path === undefined ? undefined : expandHome(args.path),
       clientDir: fileURLToPath(new URL('./client', import.meta.url)),
     }).catch((error) => fail(errorMessage(error)))
+    const closeAndFail = async (message: string): Promise<never> => {
+      // The vault is already open: its watchers and agents must stop before the process does.
+      await galena.close().catch(() => {})
+      return fail(message)
+    }
 
     const server = serve(
       {
@@ -66,11 +71,6 @@ const main = defineCommand({
       void closeAndFail(`Could not start the server: ${error.message}`)
     })
 
-    const closeAndFail = async (message: string): Promise<never> => {
-      // The vault is already open: its watchers and agents must stop before the process does.
-      await galena.close().catch(() => {})
-      return fail(message)
-    }
     const shutdown = async () => {
       // No new connections; the open ones end with the workspace.
       server.close()

@@ -159,6 +159,12 @@ async function call<T>(
   for (let attempt = 1; ; attempt++) {
     const timeout = AbortSignal.timeout(timeoutMs)
     const signals = [timeout, ...(signal ? [signal] : [])]
+    /** Waits and says to try again, if this request may be tried again; otherwise the error is thrown. */
+    const retry = async (allowed: boolean, wait = backoff(attempt)) => {
+      if (attempt >= ATTEMPTS || !allowed || wait > MAX_WAIT_MS) return false
+      await sleep(wait, undefined, { signal })
+      return true
+    }
     let response: Response
     try {
       response = await fetch(`${API}/${path}`, {
@@ -169,10 +175,7 @@ async function call<T>(
       })
     } catch (error) {
       if (signal?.aborted) throw error
-      if (attempt < ATTEMPTS && (idempotent || neverSent(error))) {
-        await sleep(backoff(attempt), undefined, { signal })
-        continue
-      }
+      if (await retry(idempotent || neverSent(error))) continue
       const timedOut = error instanceof Error && error.name === 'TimeoutError'
       throw new HttpError(502, timedOut ? 'Gemini took too long to answer' : 'Could not reach Gemini')
     }
@@ -184,10 +187,7 @@ async function call<T>(
         if (signal?.aborted) throw error
         // The answer was cut short or is not JSON. A request that may be sent
         // again is; one that was done is not, it would be paid for twice.
-        if (attempt < ATTEMPTS && idempotent) {
-          await sleep(backoff(attempt), undefined, { signal })
-          continue
-        }
+        if (await retry(idempotent)) continue
         throw new HttpError(
           502,
           timeout.aborted ? 'Gemini took too long to answer' : 'Gemini sent an answer that could not be read',
@@ -196,14 +196,10 @@ async function call<T>(
     }
 
     const error = await apiError(response)
-    const wait = retryAfter(response) ?? backoff(attempt)
     // Only a 429 is a promise that nothing was done; the other statuses may
     // come after the work was.
     const safe = idempotent || response.status === 429
-    if (attempt < ATTEMPTS && safe && retryable(response.status) && wait <= MAX_WAIT_MS) {
-      await sleep(wait, undefined, { signal })
-      continue
-    }
+    if (await retry(safe && retryable(response.status), retryAfter(response) ?? backoff(attempt))) continue
     throw httpError(response.status, error)
   }
 }
