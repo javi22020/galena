@@ -193,8 +193,6 @@ export function showImage(path: string): void {
 
 // Startup and connection
 
-let syncing: Promise<void> | undefined
-let syncAgain = false
 let syncTimer: number | undefined
 
 /** Tries again later, replacing any retry already waiting. */
@@ -208,23 +206,7 @@ function syncLater(ms: number): void {
  * A call while another is running waits for it, and asks for one more pass
  * afterwards, so what changed in between is not missed.
  */
-export function sync(): Promise<void> {
-  if (syncing) {
-    syncAgain = true
-    return syncing
-  }
-  syncing = (async () => {
-    try {
-      do {
-        syncAgain = false
-        await load()
-      } while (syncAgain)
-    } finally {
-      syncing = undefined // at once, or a call in between would wait for a pass that is over
-    }
-  })()
-  return syncing
-}
+export const sync = lastWins<void>(load)
 
 async function load(): Promise<void> {
   // Tabs opened while everything loads are not checked against what was loaded before them.
