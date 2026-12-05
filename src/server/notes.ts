@@ -1,4 +1,4 @@
-import { noteName, resolveLink } from '../shared/links'
+import { nameKey, noteName, resolveLink } from '../shared/links'
 import type { Graph, LineMatch } from '../shared/types'
 import type { Vault } from './vault'
 
@@ -124,14 +124,14 @@ export class NoteIndex {
 
   /** Only notes named like the target can match, which keeps resolution fast. */
   private resolve(target: string): string | undefined {
-    return resolveLink(target, this.byName().get(noteName(target).normalize('NFC').toLowerCase()) ?? [])
+    return resolveLink(target, this.byName().get(nameKey(noteName(target))) ?? [])
   }
 
   private byName(): Map<string, string[]> {
     if (this.names) return this.names
     this.names = new Map()
     for (const path of this.notes.keys()) {
-      const name = noteName(path).normalize('NFC').toLowerCase()
+      const name = nameKey(noteName(path))
       this.names.set(name, [...(this.names.get(name) ?? []), path])
     }
     return this.names

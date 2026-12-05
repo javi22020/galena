@@ -8,12 +8,12 @@ import { Switch } from '@/components/ui/switch'
 import { codeFonts, textFonts } from '../../shared/fonts'
 import type { Settings as SettingsData, TranscriptionModel } from '../../shared/types'
 import { api } from '../api'
+import { httpUrl } from '../link-url'
 import { saveSettings, showError, useStore } from '../store'
 import { shortcutIds } from '../shortcuts'
 import { ConfirmDialog, type Confirmation } from './ConfirmDialog'
 import { Modal } from './Modal'
 import { ShortcutInput } from './ShortcutInput'
-import { httpUrl } from './url'
 
 /** Agents, Git and editor preferences. */
 export function Settings() {

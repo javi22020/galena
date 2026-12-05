@@ -4,6 +4,7 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { WSContext } from 'hono/ws'
+import { serial } from '../shared/serial'
 import type {
   AppState,
   ContextRef,
@@ -18,7 +19,7 @@ import { imageHeaders, imageType, MAX_IMAGE_SIZE, saveImage } from './images'
 import { listAgents } from './registry'
 import { Shortcuts } from './shortcuts'
 import { MAX_AUDIO_SIZE, Transcription } from './transcription'
-import { configDir, errorMessage, expandHome, hasCode, HttpError, readJson, writeJson } from './util'
+import { configDir, errorMessage, expandHome, hasCode, HttpError, readJsonOr, writeJson } from './util'
 import { Workspace } from './workspace'
 
 export interface GalenaOptions {
@@ -39,16 +40,6 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
 const MAX_JSON_SIZE = 32 * 1024 * 1024
 // These take their body as it is, with limits of their own.
 const RAW_BODY_ROUTES = new Set(['/api/image', '/api/transcribe'])
-
-/** Runs one task at a time, in the order they came, whether or not an earlier one failed. */
-function serial() {
-  let tail: Promise<unknown> = Promise.resolve()
-  return <T>(task: () => Promise<T>): Promise<T> => {
-    const run = tail.then(task)
-    tail = run.catch(() => {})
-    return run
-  }
-}
 
 export async function createGalena(options: GalenaOptions): Promise<Galena> {
   const sockets = new Set<WSContext>()
@@ -80,13 +71,8 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   // The list is a convenience: an unreadable file starts it over instead of
   // keeping every vault from opening.
   const readRecents = async () => {
-    try {
-      const recents = await readJson<unknown>(RECENTS_FILE, [])
-      return Array.isArray(recents) ? recents.filter((r): r is string => typeof r === 'string') : []
-    } catch (error) {
-      console.error('Could not read the recent vaults:', error)
-      return []
-    }
+    const recents = await readJsonOr<unknown>(RECENTS_FILE, [])
+    return Array.isArray(recents) ? recents.filter((r): r is string => typeof r === 'string') : []
   }
   // The old workspace goes first: it may be the same vault, and the new one
   // must find there what the old one saved while closing. If the new one does

@@ -3,6 +3,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { watch, type FSWatcher } from 'chokidar'
+import { serial } from '../shared/serial'
 import type { GitConflict, GitDiff, GitFile, GitResolution, GitStatus } from '../shared/types'
 import { defaultMessage, excludeRules, failureText, isSafeRemote, parseStatus } from './git-status'
 import { imageType } from './images'
@@ -104,7 +105,8 @@ export class Git {
   /** The repository and the setting that `.git/info/exclude` was last brought in line with. */
   private excluded = ''
   private timer?: NodeJS.Timeout
-  private queue: Promise<unknown> = Promise.resolve()
+  /** Runs tasks one at a time: two git commands at once would fight over the index. */
+  private serial = serial()
   /** A refresh that is waiting for its turn. */
   private queued?: Promise<GitStatus>
   private closed = false
@@ -735,13 +737,6 @@ export class Git {
     // One record for each: `<mode> <object> <stage>`, a tab and the path.
     const records = (await this.git(['ls-files', '-u', '-z', '--', file])).split('\0')
     return new Set(records.filter(Boolean).map((record) => Number(record.split('\t')[0]!.split(' ')[2])))
-  }
-
-  /** Runs tasks one at a time: two git commands at once would fight over the index. */
-  private serial<T>(task: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(task)
-    this.queue = result.catch(() => {})
-    return result
   }
 }
 

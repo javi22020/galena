@@ -73,6 +73,14 @@ export async function readJson<T>(file: string, fallback: T): Promise<T> {
   }
 }
 
+/** `readJson` for data that must not keep the app from loading: a damaged file is logged and read as `fallback`. */
+export function readJsonOr<T>(file: string, fallback: T): Promise<T> {
+  return readJson(file, fallback).catch((error: unknown) => {
+    console.error(`Could not read ${file}:`, errorMessage(error))
+    return fallback
+  })
+}
+
 /**
  * Writes through a temporary file so a crash never leaves a truncated one.
  * `mode` sets the file's permissions from the start, for files with secrets

@@ -16,15 +16,18 @@ export function linkTarget(inner: string): string {
   return inner.split('|')[0]!.replace(/\\$/, '').split('#')[0]!.trim()
 }
 
+/** How note names are compared: whatever their case and Unicode form. */
+export const nameKey = (name: string): string => name.normalize('NFC').toLowerCase()
+
 /**
  * Resolves a wikilink target the way Obsidian does: an exact vault path wins,
  * otherwise the shortest note path that ends with the target.
  */
 export function resolveLink(target: string, notes: Iterable<string>): string | undefined {
-  const wanted = target.trim().normalize('NFC').replace(/\.md$/i, '').toLowerCase()
+  const wanted = nameKey(target.trim().replace(/\.md$/i, ''))
   let best: string | undefined
   for (const path of notes) {
-    const bare = path.slice(0, -3).normalize('NFC').toLowerCase()
+    const bare = nameKey(path.slice(0, -3))
     if (bare === wanted) return path
     if (bare.endsWith(`/${wanted}`) && (!best || path.length < best.length)) best = path
   }

@@ -1,7 +1,7 @@
 // @-mentions in the message box. The text decides what is attached: a note
 // stays attached while its `@label` is in the message, and goes once it is not.
 
-import { noteName } from './links'
+import { nameKey, noteName } from './links'
 import type { Entry } from './types'
 
 /**
@@ -11,7 +11,7 @@ import type { Entry } from './types'
 export function mentionLabel(path: string, entries: readonly Entry[]): string {
   const name = noteName(path)
   const shared = entries.some(
-    (entry) => entry.type !== 'asset' && entry.path !== path && noteName(entry.path).toLowerCase() === name.toLowerCase(),
+    (entry) => entry.type !== 'asset' && entry.path !== path && nameKey(noteName(entry.path)) === nameKey(name),
   )
   return shared ? path.replace(/\.md$/i, '') : name
 }

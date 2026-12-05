@@ -15,6 +15,7 @@ import {
   type WriteTextFileRequest,
 } from '@agentclientprotocol/sdk'
 import { accepts, MODES_ID, withModes } from '../shared/config'
+import { serial } from '../shared/serial'
 import { applyEvent } from '../shared/transcript'
 import type {
   ChatEvent,
@@ -26,7 +27,7 @@ import type {
 } from '../shared/types'
 import { AgentHost } from './agents'
 import { launchCommand } from './registry'
-import { configDir, errorMessage, HttpError, readJson, writeJson } from './util'
+import { configDir, errorMessage, HttpError, readJson, readJsonOr, writeJson } from './util'
 import type { Vault } from './vault'
 import type { Workspace } from './workspace'
 
@@ -42,7 +43,7 @@ const DEFAULTS_FILE = path.join(configDir, 'agent-config.json')
 /** The categories of option a new chat takes from what the user last picked for the agent. */
 const REMEMBERED = new Set(['model', 'thought_level', 'mode'])
 /** Writes to `DEFAULTS_FILE`, one after another. */
-let savingDefaults = Promise.resolve()
+const savingDefaults = serial()
 
 type Values = Record<string, string | boolean>
 type Defaults = Record<string, Record<string, string>>
@@ -83,16 +84,10 @@ export class Sessions implements ChatOwner {
     const files = await readdir(this.dir).catch(() => [])
     for (const file of files.filter((name) => name.endsWith('.json'))) {
       // One chat that cannot be read must not keep the others from loading.
-      const stored = await readJson<Stored | null>(path.join(this.dir, file), null).catch((error) => {
-        console.error(`Could not read ${file}:`, errorMessage(error))
-        return null
-      })
+      const stored = await readJsonOr<Stored | null>(path.join(this.dir, file), null)
       if (stored?.meta?.id) this.add(stored)
     }
-    this.defaults = await readJson<Defaults>(DEFAULTS_FILE, {}).catch((error) => {
-      console.error('Could not read agent options:', errorMessage(error))
-      return {}
-    })
+    this.defaults = await readJsonOr<Defaults>(DEFAULTS_FILE, {})
   }
 
   list(): SessionMeta[] {
@@ -181,13 +176,11 @@ export class Sessions implements ChatOwner {
     // For this vault's next chats at once: what the file holds was read when the vault opened.
     this.defaults[agentId] = { ...this.defaults[agentId], [configId]: value }
     // Every Galena running shares the file, so only this value is written over what it holds.
-    savingDefaults = savingDefaults
-      .then(async () => {
-        const defaults = await readJson<Defaults>(DEFAULTS_FILE, {})
-        defaults[agentId] = { ...defaults[agentId], [configId]: value }
-        await writeJson(DEFAULTS_FILE, defaults)
-      })
-      .catch((error) => console.error('Could not save agent options:', error))
+    void savingDefaults(async () => {
+      const defaults = await readJson<Defaults>(DEFAULTS_FILE, {})
+      defaults[agentId] = { ...defaults[agentId], [configId]: value }
+      await writeJson(DEFAULTS_FILE, defaults)
+    }).catch((error) => console.error('Could not save agent options:', error))
   }
 
   private add(stored: Stored): Session {
@@ -244,13 +237,14 @@ export class Session {
   /** True while `session/load` replays history we already have. */
   private replaying = false
   private waiting = new Map<string, (optionId: string | null) => void>()
-  private queue: Promise<unknown> = Promise.resolve()
+  /** Runs the operations on the chat one at a time, so that they never overlap. */
+  private run = serial()
   /** Deleted, or its vault closed: nothing of it is published or saved any more. */
   private ended = false
   /** Deleted: a save still waiting for its turn must not bring the file back. */
   private deleted = false
   /** The saves so far, one after another, so an older chat is never written over a newer one. */
-  private writing: Promise<void> = Promise.resolve()
+  private writes = serial()
   private idle?: NodeJS.Timeout
 
   constructor(
@@ -457,17 +451,6 @@ export class Session {
   /** Writes a file for the agent, inside the vault only; whether it asks first is up to its mode. */
   async writeFile({ path: abs, content }: WriteTextFileRequest): Promise<void> {
     await this.workspace.vault.write(this.workspace.vault.relative(abs), content)
-  }
-
-  /**
-   * Runs `operation` once the previous one has settled, so that the operations
-   * on a chat never overlap. Each caller gets its own result; a failure does
-   * not stop the operations queued after it.
-   */
-  private run<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(operation)
-    this.queue = result.catch(() => {})
-    return result
   }
 
   /** Opens the ACP session in the agent's process, starting the process if needed. */
@@ -692,7 +675,7 @@ export class Session {
 
   /** Resolves once everything saved so far is on disk, or has failed. */
   settled(): Promise<void> {
-    return this.writing
+    return this.writes(async () => {})
   }
 
   private save(): Promise<void> {
@@ -704,8 +687,8 @@ export class Session {
       chosen: this.chosen,
       items: this.chat.items,
     }
-    const write = this.writing.then(() => (this.deleted ? undefined : writeJson(this.file, stored)))
-    this.writing = write.catch(() => {})
-    return write
+    return this.writes(async () => {
+      if (!this.deleted) await writeJson(this.file, stored)
+    })
   }
 }

@@ -9,7 +9,7 @@
 import path from 'node:path'
 import type { TranscriptionModel, TranscriptionState } from '../../shared/types'
 import { serial } from '../../shared/serial'
-import { configDir, errorMessage, HttpError, readJson, writeJson } from '../util'
+import { configDir, errorMessage, HttpError, readJson, readJsonOr, writeJson } from '../util'
 import { gemini } from './gemini'
 import type { TranscriptionProvider } from './provider'
 
@@ -93,14 +93,12 @@ export class Transcription {
 
   /** A damaged file reads as empty, so the app still loads, but is never written over. */
   private async load(forWrite = false) {
-    const stored: Stored = await readJson<unknown>(this.file, {}).then(
-      (value) => (value && typeof value === 'object' ? value : {}),
-      (error) => {
-        if (forWrite) throw new Error(`Could not read ${this.file}: ${errorMessage(error)}`)
-        console.error(`Could not read ${this.file}:`, error)
-        return {}
-      },
-    )
+    const value = await (forWrite
+      ? readJson<unknown>(this.file, {}).catch((error) => {
+          throw new Error(`Could not read ${this.file}: ${errorMessage(error)}`)
+        })
+      : readJsonOr<unknown>(this.file, {}))
+    const stored: Stored = value && typeof value === 'object' ? value : {}
     const provider = providers.find((p) => p.id === stored.provider) ?? providers[0]!
     const raw = stored.providers?.[provider.id]
     const saved = { key: text(raw?.key), model: text(raw?.model) }

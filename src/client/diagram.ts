@@ -2,6 +2,7 @@
 // so it is loaded with the first diagram; each kind of diagram then brings its own code.
 
 import type { MermaidConfig } from 'mermaid'
+import { serial } from '../shared/serial'
 import { useTheme } from './theme'
 
 /** What a diagram's source came to: its SVG, or why there is none. */
@@ -26,7 +27,7 @@ const cache = new Map<string, Drawn | Promise<Drawn>>()
 const CACHED = 200
 const shown = new WeakMap<HTMLElement, Shown>()
 /** Mermaid has one configuration for all its diagrams: it must not change under one being drawn. */
-let queue: Promise<unknown> = Promise.resolve()
+const drawing = serial()
 let configured = false
 let copies = 0
 
@@ -164,8 +165,7 @@ async function draw(source: string): Promise<Drawn> {
 function drawn(source: string): Drawn | Promise<Drawn> {
   const known = cache.get(source)
   if (known) return known
-  const pending = queue.then(() => draw(source))
-  queue = pending
+  const pending = drawing(() => draw(source))
   // The oldest goes first: a map keeps its keys in the order they were added.
   if (cache.size >= CACHED) cache.delete(cache.keys().next().value!)
   cache.set(source, pending)

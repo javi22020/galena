@@ -4,7 +4,7 @@
 
 import path from 'node:path'
 import type { ShortcutKeys, ShortcutOverrides } from '../shared/types'
-import { configDir, HttpError, readJson, writeJson } from './util'
+import { configDir, HttpError, readJsonOr, writeJson } from './util'
 
 const ID = /^[A-Za-z][A-Za-z0-9]{0,39}$/
 /** A lowercase letter, or a `KeyboardEvent.code` such as `Space`, `Digit1` or `F5`. */
@@ -17,10 +17,7 @@ export class Shortcuts {
   /** What is stored, leaving out anything that is not a shortcut. */
   async get(): Promise<ShortcutOverrides> {
     // Preferences that cannot be read must not keep the app from loading.
-    const stored = await readJson<unknown>(this.file, {}).catch((error) => {
-      console.error(`Could not read ${this.file}:`, error)
-      return {}
-    })
+    const stored = await readJsonOr<unknown>(this.file, {})
     if (!isRecord(stored)) return {}
     const overrides: ShortcutOverrides = {}
     for (const [id, keys] of Object.entries(stored).slice(0, MAX_SHORTCUTS)) {

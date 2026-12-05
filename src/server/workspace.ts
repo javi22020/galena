@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { watch, type FSWatcher } from 'chokidar'
 import { codeFonts, textFonts } from '../shared/fonts'
+import { serial } from '../shared/serial'
 import { defaultSettings, type ServerEvent, type Settings } from '../shared/types'
 import { Git } from './git'
 import { imageType } from './images'
@@ -78,32 +79,28 @@ export class Workspace {
       return parts.some((s, i) => s.startsWith('.') && !(s === '.gitignore' && i === parts.length - 1))
     }
     // Events are handled one at a time so the index never applies them out of order.
-    let queue = Promise.resolve()
+    const queue = serial()
 
     this.watcher = watch(root, { ignored: hidden, ignoreInitial: true, followSymlinks: false })
     this.watcher.on('all', (event, abs) => {
       if (event === 'all' || event === 'ready' || event === 'raw' || event === 'error') return
       this.git.schedule()
-      if (path.basename(abs) === '.gitignore') return // a hidden path, which the vault refuses
-      if (path.relative(root, abs) === '') return // the vault folder itself is not an entry
       let rel: string
       try {
         rel = this.vault.relative(abs)
       } catch {
-        return // a name the vault refuses, such as one Windows reserves
+        return // the vault folder itself, a hidden path, or a name Windows reserves
       }
       const isDir = event === 'addDir' || event === 'unlinkDir'
       const isNote = !isDir && /\.md$/i.test(rel)
       // Images are not indexed, but the explorer lists them.
       if (!isDir && !isNote && !imageType(rel)) return
-      queue = queue
-        .then(async () => {
-          if (this.closed) return
-          if (event === 'unlink') this.index.remove(rel)
-          else if (isNote) await this.index.update(rel)
-          this.broadcast({ type: 'fs', event, path: rel })
-        })
-        .catch((error) => console.error(`Could not index ${rel}:`, error))
+      void queue(async () => {
+        if (this.closed) return
+        if (event === 'unlink') this.index.remove(rel)
+        else if (isNote) await this.index.update(rel)
+        this.broadcast({ type: 'fs', event, path: rel })
+      }).catch((error) => console.error(`Could not index ${rel}:`, error))
     })
     this.watcher.on('error', (error) => console.error('File watcher error:', error))
   }
