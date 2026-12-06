@@ -62,14 +62,18 @@ async function repo(name = 'repo'): Promise<string> {
   return dir
 }
 
+/** Writes the files and makes the first commit with them. */
+async function commit(dir: string, files: Record<string, string> = { 'a.md': 'one\n' }): Promise<void> {
+  for (const [name, content] of Object.entries(files)) await writeFile(path.join(dir, name), content)
+  sh(dir, 'add', '.')
+  sh(dir, 'commit', '-q', '-m', 'first')
+}
+
 test('finishing a merge does not commit what is staged outside the vault', async () => {
   const top = await repo()
   const vault = path.join(top, 'notes')
   await mkdir(vault)
-  await writeFile(path.join(vault, 'a.md'), 'base\n')
-  await writeFile(path.join(top, 'outside.txt'), 'one\n')
-  sh(top, 'add', '.')
-  sh(top, 'commit', '-q', '-m', 'first')
+  await commit(top, { 'notes/a.md': 'base\n', 'outside.txt': 'one\n' })
   sh(top, 'checkout', '-q', '-b', 'other')
   await writeFile(path.join(vault, 'a.md'), 'theirs\n')
   await writeFile(path.join(top, 'incoming.txt'), 'from the other branch\n')
@@ -102,9 +106,7 @@ test('a merge of histories with nothing in common is finished the same way', asy
   const top = await repo()
   const vault = path.join(top, 'notes')
   await mkdir(vault)
-  await writeFile(path.join(vault, 'a.md'), 'ours\n')
-  sh(top, 'add', '.')
-  sh(top, 'commit', '-q', '-m', 'first')
+  await commit(top, { 'notes/a.md': 'ours\n' })
   sh(top, 'checkout', '-q', '--orphan', 'other')
   await writeFile(path.join(vault, 'a.md'), 'theirs\n')
   await writeFile(path.join(top, 'incoming.txt'), 'from the other history\n')
@@ -129,9 +131,7 @@ test('a merge of histories with nothing in common is finished the same way', asy
 test('many files are discarded at once, however long their names', async () => {
   const dir = await repo()
   const names = Array.from({ length: 400 }, (_, i) => `${'n'.repeat(100)}-${i}.md`)
-  await Promise.all(names.map((name) => writeFile(path.join(dir, name), 'one\n')))
-  sh(dir, 'add', '.')
-  sh(dir, 'commit', '-q', '-m', 'first')
+  await commit(dir, Object.fromEntries(names.map((name) => [name, 'one\n'])))
   await Promise.all(names.map((name) => writeFile(path.join(dir, name), 'two\n')))
 
   const git = gitOf(dir)
@@ -141,8 +141,12 @@ test('many files are discarded at once, however long their names', async () => {
   expect((await readdir(trash)).length).toBe(names.length)
 })
 
-test('a file added and then deleted, before the first commit, can be discarded', async () => {
+test.each([
+  ['before the first commit', false],
+  ['that the last commit does not have', true],
+])('a file added and then deleted, %s, can be discarded', async (_, committed) => {
   const dir = await repo()
+  if (committed) await commit(dir)
   await writeFile(path.join(dir, 'f.md'), 'x\n')
   sh(dir, 'add', 'f.md')
   await rm(path.join(dir, 'f.md'))
@@ -154,25 +158,9 @@ test('a file added and then deleted, before the first commit, can be discarded',
   expect(sh(dir, 'status', '--porcelain')).toBe('')
 })
 
-test('the same goes for one that the last commit does not have', async () => {
-  const dir = await repo()
-  await writeFile(path.join(dir, 'a.md'), 'x\n')
-  sh(dir, 'add', '.')
-  sh(dir, 'commit', '-q', '-m', 'first')
-  await writeFile(path.join(dir, 'f.md'), 'x\n')
-  sh(dir, 'add', 'f.md')
-  await rm(path.join(dir, 'f.md'))
-
-  const git = gitOf(dir)
-  await git.refresh()
-  expect((await git.discard(['f.md'])).files).toEqual([])
-})
-
 test('a file larger than can be shown says so', async () => {
   const dir = await repo()
-  await writeFile(path.join(dir, 'a.md'), 'x\n')
-  sh(dir, 'add', '.')
-  sh(dir, 'commit', '-q', '-m', 'first')
+  await commit(dir)
   const big = Buffer.alloc(65 * 1024 * 1024, 'a')
   await writeFile(path.join(dir, 'a.md'), big)
   await writeFile(path.join(dir, 'new.md'), big)
@@ -192,10 +180,7 @@ test('a file larger than can be shown says so', async () => {
 
 test('a modified, an added and a deleted file show their sides', async () => {
   const dir = await repo()
-  await writeFile(path.join(dir, 'a.md'), 'one\n')
-  await writeFile(path.join(dir, 'gone.md'), 'bye\n')
-  sh(dir, 'add', '.')
-  sh(dir, 'commit', '-q', '-m', 'first')
+  await commit(dir, { 'a.md': 'one\n', 'gone.md': 'bye\n' })
   await writeFile(path.join(dir, 'a.md'), 'two\n')
   await writeFile(path.join(dir, 'new.md'), 'new\n')
   await rm(path.join(dir, 'gone.md'))
@@ -209,9 +194,7 @@ test('a modified, an added and a deleted file show their sides', async () => {
 
 test('a folder where a file is listed, such as a submodule, has no content to show', async () => {
   const dir = await repo()
-  await writeFile(path.join(dir, 'a.md'), 'one\n')
-  sh(dir, 'add', '.')
-  sh(dir, 'commit', '-q', '-m', 'first')
+  await commit(dir)
   await writeFile(path.join(dir, 'a.md'), 'two\n')
   const git = gitOf(dir)
   await git.refresh()
@@ -224,9 +207,7 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
   'a file that cannot be read is an error, not a missing side',
   async () => {
     const dir = await repo()
-    await writeFile(path.join(dir, 'a.md'), 'one\n')
-    sh(dir, 'add', '.')
-    sh(dir, 'commit', '-q', '-m', 'first')
+    await commit(dir)
     await writeFile(path.join(dir, 'a.md'), 'two\n')
     const git = gitOf(dir)
     await git.refresh()
@@ -239,9 +220,7 @@ test.skipIf(process.platform === 'win32')('a link that leads out of the vault is
   const dir = await repo()
   const secret = path.join(scratch, 'secret.txt')
   await writeFile(secret, 'outside content\n')
-  await writeFile(path.join(dir, 'a.md'), 'one\n')
-  sh(dir, 'add', '.')
-  sh(dir, 'commit', '-q', '-m', 'first')
+  await commit(dir)
   await rm(path.join(dir, 'a.md'))
   await symlink(secret, path.join(dir, 'a.md'))
   const git = gitOf(dir)

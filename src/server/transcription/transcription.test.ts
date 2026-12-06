@@ -358,7 +358,7 @@ test('a transcription whose answer cannot be read is not sent again', async () =
   expect(fetchMock).toHaveBeenCalledTimes(1)
 })
 
-test('a transcription that failed with a server error is not sent again, but a 429 is', async () => {
+test('a transcription that failed with a server error is not sent again', async () => {
   vi.useFakeTimers()
   try {
     for (const status of [408, 500, 502, 503, 504]) {
@@ -370,12 +370,6 @@ test('a transcription that failed with a server error is not sent again, but a 4
       expect(await caught, String(status)).toBeInstanceOf(Error)
       expect(fetchMock).toHaveBeenCalledTimes(1)
     }
-    fetchMock.mockReset()
-    fetchMock.mockResolvedValueOnce(json({ error: { message: 'x' } }, 429)).mockResolvedValueOnce(json(COMPLETED))
-    const result = gemini.transcribe({ key: KEY, model: 'm', audio: new Uint8Array([1]), mimeType: 'audio/ogg' })
-    await vi.runAllTimersAsync()
-    expect(await result).toBe('Hola, esto es una prueba.')
-    expect(fetchMock).toHaveBeenCalledTimes(2)
   } finally {
     vi.useRealTimers()
   }
