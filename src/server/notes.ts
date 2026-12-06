@@ -1,4 +1,4 @@
-import { nameKey, noteName, resolveLink } from '../shared/links'
+import { linkTarget, nameKey, noteName, resolveLink } from '../shared/links'
 import type { Graph, LineMatch } from '../shared/types'
 import type { Vault } from './vault'
 
@@ -70,7 +70,7 @@ export class NoteIndex {
       const lines = note.text.split('\n')
       shown.split('\n').forEach((text, index) => {
         const links = [...text.matchAll(WIKILINK)]
-        if (links.some((m) => this.resolve(wikilinkTarget(m)) === path)) {
+        if (links.some((m) => this.resolve(linkTarget(m[1]!)) === path)) {
           matches.push({ path: source, line: index + 1, text: lines[index]!.trim() })
         }
       })
@@ -138,11 +138,6 @@ export class NoteIndex {
   }
 }
 
-/** The target of a wikilink match; in a table the pipe is escaped (`Note\|alias`). */
-function wikilinkTarget(match: RegExpMatchArray): string {
-  return match[1]!.replace(/\\$/, '').trim()
-}
-
 /**
  * The note without what must not be scanned for links and tags: the front
  * matter, fenced code and inline code. Only their line breaks are kept, so
@@ -184,7 +179,7 @@ function parse(text: string): Note {
   }
   return {
     text,
-    links: [...new Set([...body.matchAll(WIKILINK)].map(wikilinkTarget))],
+    links: [...new Set([...body.matchAll(WIKILINK)].map((m) => linkTarget(m[1]!)))],
     tags: [...new Set(tags)],
   }
 }
