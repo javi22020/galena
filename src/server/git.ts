@@ -354,8 +354,12 @@ export class Git {
         throw new HttpError(409, 'Some conflicts are not resolved yet')
       }
       // What the merge brought in from outside the vault is part of it; only
-      // what was staged there on top is left out.
-      const merged = new Set(await this.outsideVault(['diff', '--name-only', 'HEAD...MERGE_HEAD']))
+      // what was staged there on top is left out. Histories with nothing in
+      // common have no base to compare with: all the other one has came with it.
+      const theirs = (await this.related(['MERGE_HEAD']))
+        ? ['HEAD...MERGE_HEAD']
+        : [(await this.git(['hash-object', '-t', 'tree', '--stdin'], '')).trim(), 'MERGE_HEAD']
+      const merged = new Set(await this.outsideVault(['diff', '--name-only', ...theirs]))
       const outside = (await this.outsideVault(['diff', '--cached', '--name-only'])).filter((file) => !merged.has(file))
       await this.commitWithout(outside, ['commit', '-q', '--no-edit'])
     })
