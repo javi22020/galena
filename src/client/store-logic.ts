@@ -13,10 +13,6 @@ export function untitledPath(taken: ReadonlySet<string>): string {
   return `${name}.md`
 }
 
-export function socketUrl(protocol: string, host: string): string {
-  return `${protocol === 'https:' ? 'wss' : 'ws'}://${host}/api/ws`
-}
-
 /** The event a WebSocket message carries; null if it is not one. */
 export function parseServerEvent(data: unknown): ServerEvent | null {
   if (typeof data !== 'string') return null
@@ -25,15 +21,6 @@ export function parseServerEvent(data: unknown): ServerEvent | null {
     return event !== null && typeof event === 'object' && typeof event.type === 'string' ? event : null
   } catch {
     return null
-  }
-}
-
-/** Numbers the requests of one kind, so that only the last one sent may change the screen. */
-export function latest() {
-  let last = 0
-  return {
-    begin: () => ++last,
-    isCurrent: (ticket: number) => ticket === last,
   }
 }
 

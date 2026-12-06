@@ -8,7 +8,6 @@ import { Switch } from '@/components/ui/switch'
 import { codeFonts, textFonts } from '../../shared/fonts'
 import type { Settings as SettingsData, TranscriptionModel } from '../../shared/types'
 import { api } from '../api'
-import { httpUrl } from '../link-url'
 import { saveSettings, showError, useStore } from '../store'
 import { shortcutIds } from '../shortcuts'
 import { ConfirmDialog, type Confirmation } from './ConfirmDialog'
@@ -99,7 +98,6 @@ function SettingsBody() {
           ))}
           {listed.map((agent) => {
             const enabled = settings.agents[agent.id]
-            const website = httpUrl(agent.website)
             return (
               <li key={agent.id} className="flex flex-col gap-1.5 px-3 py-2.5">
                 <label className="flex items-center gap-2.5">
@@ -110,9 +108,9 @@ function SettingsBody() {
                 </label>
                 <p className="text-[13px] text-muted-foreground">
                   {agent.description}{' '}
-                  {website && (
+                  {agent.website && (
                     <a
-                      href={website}
+                      href={agent.website}
                       target="_blank"
                       rel="noreferrer"
                       className="text-brand underline decoration-1 underline-offset-3"

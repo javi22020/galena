@@ -23,12 +23,10 @@ import { AGENT_OVERLAY, EXPLORER_OVERLAY, PANEL_SHARE, type Side } from './lib/l
 import {
   chatStep,
   lastWins,
-  latest,
   missedEvents,
   moveTabs,
   parseServerEvent,
   pathAfterMove,
-  socketUrl,
   untitledPath,
 } from './store-logic'
 
@@ -224,6 +222,7 @@ async function load(): Promise<void> {
       api.transcription(),
     ])
     const agentId = get().agentId in settings.agents ? get().agentId : firstAgent(settings)
+    savedSettings = settings
     set({
       phase: 'workspace',
       ...state,
@@ -253,7 +252,7 @@ let socket: WebSocket | undefined
 
 function connect(): void {
   if (socket) return
-  socket = new WebSocket(socketUrl(location.protocol, location.host))
+  socket = new WebSocket(`ws://${location.host}/api/ws`)
   socket.onmessage = (message) => {
     const event = parseServerEvent(message.data)
     if (event) onServerEvent(event)
@@ -426,8 +425,7 @@ export async function removePath(path: string): Promise<void> {
   await api.remove(path)
 }
 
-let savingSettings = 0
-/** What the server last confirmed, to go back to when a save fails. */
+/** What the server last gave, to go back to when a save fails. */
 let savedSettings = defaultSettings
 
 // One request at a time, so they reach the server in order and it ends on the latest value.
@@ -444,13 +442,8 @@ const sendSettings = lastWins<Settings>(async (settings, isLatest) => {
 })
 
 export async function saveSettings(settings: Settings): Promise<void> {
-  if (savingSettings++ === 0) savedSettings = get().settings
   set({ settings }) // optimistic; the server answers with the normalised version
-  try {
-    await sendSettings(settings)
-  } finally {
-    savingSettings--
-  }
+  await sendSettings(settings)
   if (!(get().agentId in get().settings.agents)) {
     set({ agentId: firstAgent(get().settings) })
     // A chat from history stays on screen; an empty one follows the agent.
@@ -525,22 +518,23 @@ export function openGitFile(path: string): void {
 /** Live events for a session whose snapshot is still loading. */
 let buffered: ChatMessage[] = []
 
-const chatLoads = latest()
+/** Counts the chats asked for, so that only the last one may change the screen. */
+let chatLoad = 0
 
 export async function selectChat(id: string): Promise<void> {
-  const load = chatLoads.begin()
+  const load = ++chatLoad
   buffered = []
   set({ chatId: id, chat: null })
   try {
     const detail = await api.session(id)
     // Choosing A, then B, then A again must not let the first answer in,
     // and neither must a chat that was left without choosing another.
-    if (!chatLoads.isCurrent(load) || get().chatId !== id) return
+    if (load !== chatLoad || get().chatId !== id) return
     set({ chat: detail })
     buffered.splice(0).forEach(onChatMessage)
   } catch (error) {
     showError(error)
-    if (chatLoads.isCurrent(load)) set({ chatId: null, chat: emptyChat })
+    if (load === chatLoad) set({ chatId: null, chat: emptyChat })
   }
 }
 

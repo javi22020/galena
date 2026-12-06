@@ -13,14 +13,3 @@ export function linkKind(href: string): 'web' | 'blocked' | 'note' {
   if (!scheme) return 'note'
   return OPENABLE.has(`${scheme[1]!.toLowerCase()}:`) ? 'web' : 'blocked'
 }
-
-/** The address if it is an absolute http(s) one, which is all a link taken from outside may open. */
-export function httpUrl(value: string | undefined): string | undefined {
-  if (!value) return undefined
-  try {
-    const { protocol } = new URL(value)
-    return protocol === 'http:' || protocol === 'https:' ? value : undefined
-  } catch {
-    return undefined
-  }
-}

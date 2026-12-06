@@ -1,13 +1,11 @@
 import { expect, test } from 'vitest'
 import {
   chatStep,
-  latest,
   lastWins,
   missedEvents,
   moveTabs,
   parseServerEvent,
   pathAfterMove,
-  socketUrl,
   unsentText,
   untitledPath,
 } from './store-logic'
@@ -26,25 +24,12 @@ test('untitledPath picks the first free name', () => {
   expect(untitledPath(new Set(['Untitled.md', 'Untitled 1.md', 'Untitled 3.md']))).toBe('Untitled 2.md')
 })
 
-test('the WebSocket follows the page protocol', () => {
-  expect(socketUrl('http:', 'localhost:3000')).toBe('ws://localhost:3000/api/ws')
-  expect(socketUrl('https:', 'galena.example')).toBe('wss://galena.example/api/ws')
-})
-
 test('parseServerEvent ignores what is not an event', () => {
   expect(parseServerEvent('{"type":"session-deleted","id":"a"}')).toEqual({ type: 'session-deleted', id: 'a' })
   expect(parseServerEvent('not json')).toBeNull()
   expect(parseServerEvent('null')).toBeNull()
   expect(parseServerEvent('{"id":1}')).toBeNull()
   expect(parseServerEvent(new Blob())).toBeNull()
-})
-
-test('only the last request of a kind is current', () => {
-  const requests = latest()
-  const first = requests.begin()
-  const second = requests.begin()
-  expect(requests.isCurrent(first)).toBe(false)
-  expect(requests.isCurrent(second)).toBe(true)
 })
 
 test('paths follow a moved note or folder', () => {
