@@ -25,6 +25,7 @@ import {
   lastWins,
   missedEvents,
   moveTabs,
+  movedTabs,
   parseServerEvent,
   pathAfterMove,
   untitledPath,
@@ -407,16 +408,14 @@ export async function movePath(from: string, to: string): Promise<void> {
       throw new Error('The open note has unsaved changes that could not be saved, so it was not moved.')
     }
   }
-  const before = get().tabs
-  const moved = moveTabs(before, from, to)
-  set({ tabs: moved })
+  const moved = movedTabs(get().tabs, from, to)
+  set({ tabs: moveTabs(get().tabs, from, to) })
   try {
     await api.move(from, to)
   } catch (error) {
     // Only the tabs this move changed go back: one that was already at `to`
     // stays there, and so does what happened to the others meanwhile.
-    const changed = new Set(moved.filter((tab, i) => tab !== before[i]).map((tab) => tab.id))
-    set({ tabs: moveTabs(get().tabs, to, from, changed) })
+    set({ tabs: moveTabs(get().tabs, to, from, moved) })
     throw error
   }
 }
