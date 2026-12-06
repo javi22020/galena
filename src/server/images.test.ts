@@ -207,7 +207,7 @@ test('both sides of a changed image can be shown, and only of a changed file', a
   await writeFile(path.join(root, 'pics/data.bin'), OTHER)
   await rename(path.join(root, 'pics/old name.png'), path.join(root, 'pics/new name.png'))
   git('add', '-A')
-  expect((await post('/api/git/refresh')).status).toBe(200)
+  expect((await post('/api/git/refresh', '{}')).status).toBe(200)
 
   const diff = await (await get('/api/git/diff?path=pics/chart.png')).json()
   expect(diff).toEqual({ before: null, after: null, binary: true, image: true })

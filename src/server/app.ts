@@ -19,7 +19,7 @@ import { imageHeaders, imageType, MAX_IMAGE_SIZE, saveImage } from './images'
 import { listAgents } from './registry'
 import { Shortcuts } from './shortcuts'
 import { MAX_AUDIO_SIZE, Transcription } from './transcription'
-import { configDir, errorMessage, expandHome, hasCode, HttpError, readJsonOr, writeJson } from './util'
+import { configDir, errorMessage, expandHome, hasCode, HttpError, isRecord, readJsonOr, writeJson } from './util'
 import { Workspace } from './workspace'
 
 export interface GalenaOptions {
@@ -92,22 +92,24 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
 
   const app = new Hono<{ Bindings: HttpBindings }>()
 
-  // Other sites may not embed an answer, or tell from it what is in the vault.
-  // Only `frame-ancestors`: a fuller policy could break the app.
-  const harden = (response: Response): Response => {
-    response.headers.set('cross-origin-resource-policy', 'same-origin')
-    response.headers.set('x-frame-options', 'DENY')
-    response.headers.set('content-security-policy', response.headers.get('content-security-policy') ?? "frame-ancestors 'none'")
-    return response
-  }
-
   app.onError((error, c) => {
     // The browser gave up (a discarded dictation): there is no one to answer.
-    if (c.req.raw.signal.aborted) return harden(new Response(null, { status: 499 }))
-    if (error instanceof HttpError) return harden(c.json({ error: error.message }, error.status))
-    if (hasCode(error, 'ENOENT')) return harden(c.json({ error: 'Not found' }, 404))
+    if (c.req.raw.signal.aborted) return new Response(null, { status: 499 })
+    if (error instanceof HttpError) return c.json({ error: error.message }, error.status)
+    if (hasCode(error, 'ENOENT')) return c.json({ error: 'Not found' }, 404)
     console.error(error)
-    return harden(c.json({ error: errorMessage(error) }, 500))
+    return c.json({ error: errorMessage(error) }, 500)
+  })
+
+  // Other sites may not embed an answer, or tell from it what is in the vault.
+  // Only `frame-ancestors`: a fuller policy could break the app. First of all,
+  // so that it also covers what the guard below refuses and what fails.
+  app.use(async (c, next) => {
+    await next()
+    const { headers } = c.res
+    headers.set('cross-origin-resource-policy', 'same-origin')
+    headers.set('x-frame-options', 'DENY')
+    if (!headers.has('content-security-policy')) headers.set('content-security-policy', "frame-ancestors 'none'")
   })
 
   // The server is only meant for this machine's browser, and it has no login.
@@ -123,7 +125,6 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
     const read = (c.req.method === 'GET' || c.req.method === 'HEAD') && !c.req.header('upgrade')
     if (origin ? origin !== `http://${host}` : !read) throw new HttpError(403, 'Forbidden origin')
     await next()
-    harden(c.res)
   })
 
   app.use('/api/*', (c, next) => {
@@ -311,7 +312,7 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   // Every action answers with the status it leaves.
   app.post('/api/git/:action', async (c) => {
     const { git } = current()
-    const body = await jsonBody(c, true)
+    const body = await jsonBody(c)
     const message = typeof body.message === 'string' ? body.message : ''
     const actions: Record<GitAction, () => Promise<GitStatus>> = {
       // Not a GET: looking again can write `.git/info/exclude`, and it tells
@@ -432,23 +433,16 @@ function contextRefs(value: unknown): ContextRef[] {
   })
 }
 
-/**
- * The JSON object a request carries. Anything else is the caller's mistake:
- * `optional` lets a request without a body stand for an empty one.
- */
-async function jsonBody(c: Context, optional = false): Promise<Record<string, unknown>> {
-  const raw = await c.req.text()
-  if (optional && !raw.trim()) return {}
+/** The JSON object a request carries. Anything else is the caller's mistake. */
+async function jsonBody(c: Context): Promise<Record<string, unknown>> {
   let body: unknown
   try {
-    body = JSON.parse(raw)
+    body = await c.req.json()
   } catch {
     throw new HttpError(400, 'The request is not valid JSON')
   }
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new HttpError(400, 'The request must be a JSON object')
-  }
-  return body as Record<string, unknown>
+  if (!isRecord(body)) throw new HttpError(400, 'The request must be a JSON object')
+  return body
 }
 
 /** Validates a string taken from a request. */

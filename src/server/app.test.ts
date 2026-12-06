@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, expect, test, vi } from 'vitest'
+import type { Galena } from './app'
 
 // Opening a vault adds it to the recent ones, kept in the user's config
 // folder; this points that elsewhere before anything reads where it is.
@@ -83,15 +84,24 @@ test('every answer, a refusal included, forbids being embedded in another site',
 const host = '127.0.0.1:5173'
 const sameOrigin = { host, origin: `http://${host}`, 'content-type': 'application/json' }
 
-async function open(galena: Awaited<ReturnType<typeof createGalena>>, dir: string): Promise<Response> {
+async function open(galena: Galena, dir: string): Promise<Response> {
   return galena.app.request('/api/vault', { method: 'POST', headers: sameOrigin, body: JSON.stringify({ path: dir }) })
 }
 
-test('a body that is not a JSON object is refused as a bad request', async () => {
-  const root = path.join(scratch, 'bodies')
+/** Runs `run` on a Galena with a new, empty vault open, and closes it. */
+async function withVault(name: string, run: (galena: Galena) => Promise<void>): Promise<void> {
+  const root = path.join(scratch, name)
   await mkdir(root)
   const galena = await createGalena({ vault: root })
   try {
+    await run(galena)
+  } finally {
+    await galena.close()
+  }
+}
+
+test('a body that is not a JSON object is refused as a bad request', async () => {
+  await withVault('bodies', async (galena) => {
     const put = (body: string) => galena.app.request('/api/file', { method: 'PUT', headers: sameOrigin, body })
     expect((await put('{"path": "a.md"')).status).toBe(400)
     expect((await put('')).status).toBe(400)
@@ -99,33 +109,20 @@ test('a body that is not a JSON object is refused as a bad request', async () =>
     expect((await put('[]')).status).toBe(400)
     expect((await put('"text"')).status).toBe(400)
     expect((await put(JSON.stringify({ path: 'a.md', content: 'hi' }))).status).toBe(200)
-    // A Git action may come without a body.
-    const refresh = await galena.app.request('/api/git/refresh', { method: 'POST', headers: { host, origin: sameOrigin.origin } })
-    expect(refresh.status).toBe(200)
-  } finally {
-    await galena.close()
-  }
+  })
 })
 
 test('a JSON body has a size limit, and a note below it goes through', async () => {
-  const root = path.join(scratch, 'limit')
-  await mkdir(root)
-  const galena = await createGalena({ vault: root })
-  try {
+  await withVault('limit', async (galena) => {
     const put = (content: string) =>
       galena.app.request('/api/file', { method: 'PUT', headers: sameOrigin, body: JSON.stringify({ path: 'a.md', content }) })
     expect((await put('x'.repeat(5 * 1024 * 1024))).status).toBe(200)
     expect((await put('x'.repeat(33 * 1024 * 1024))).status).toBe(413)
-  } finally {
-    await galena.close()
-  }
+  })
 })
 
 test('an image of a kind that is not accepted is refused before its bytes are read', async () => {
-  const root = path.join(scratch, 'images')
-  await mkdir(root)
-  const galena = await createGalena({ vault: root })
-  try {
+  await withVault('images', async (galena) => {
     const request = new Request(`http://${host}/api/image?name=notes.txt`, {
       method: 'POST',
       headers: { host, origin: sameOrigin.origin },
@@ -135,9 +132,7 @@ test('an image of a kind that is not accepted is refused before its bytes are re
     expect((await galena.app.request(request)).status).toBe(415)
     expect(arrayBuffer).not.toHaveBeenCalled()
     arrayBuffer.mockRestore()
-  } finally {
-    await galena.close()
-  }
+  })
 })
 
 test('vaults opened at the same time are opened one after another, each closing the one before', async () => {
@@ -230,10 +225,7 @@ test('when a vault cannot be opened, none is left open and the error is the one 
 })
 
 test('a body over the limit sent without a length is refused too, not failed', async () => {
-  const root = path.join(scratch, 'chunked')
-  await mkdir(root)
-  const galena = await createGalena({ vault: root })
-  try {
+  await withVault('chunked', async (galena) => {
     const chunk = new Uint8Array(1024 * 1024).fill(120)
     let sent = 0
     const body = new ReadableStream<Uint8Array>({
@@ -249,7 +241,5 @@ test('a body over the limit sent without a length is refused too, not failed', a
       duplex: 'half',
     } as RequestInit)
     expect(response.status).toBe(413)
-  } finally {
-    await galena.close()
-  }
+  })
 })
