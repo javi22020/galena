@@ -1,6 +1,6 @@
 import path from 'node:path'
 import type { AgentInfo } from '../shared/types'
-import { configDir, errorMessage, HttpError, readJson, writeJson } from './util'
+import { configDir, errorMessage, HttpError, isRecord, readJson, writeJson } from './util'
 
 const REGISTRY_URL = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json'
 const CACHE_FILE = path.join(configDir, 'registry.json')
@@ -59,9 +59,6 @@ async function fetchRegistry(): Promise<Registry> {
     }
   }
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
 
 function parsePackage(value: unknown): Package | undefined {
   if (!isRecord(value) || typeof value.package !== 'string' || !value.package) return

@@ -8,7 +8,7 @@ import { Git } from './git'
 import { imageType } from './images'
 import { NoteIndex } from './notes'
 import { Sessions } from './sessions'
-import { errorMessage, readJson, writeJson } from './util'
+import { readJson, writeJson } from './util'
 import { Vault } from './vault'
 
 export type Broadcast = (event: ServerEvent) => void
@@ -36,12 +36,8 @@ export class Workspace {
   static async open(dir: string, broadcast: Broadcast): Promise<Workspace> {
     const workspace = new Workspace(await Vault.open(dir), broadcast)
     // Settings that cannot be read stop the vault from opening, rather than
-    // being reset and overwritten; the error must say which file to fix.
-    workspace.settings = normalize(
-      await readJson(workspace.settingsFile, {}).catch((error) => {
-        throw new Error(`Could not read ${workspace.settingsFile}: ${errorMessage(error)}`)
-      }),
-    )
+    // being reset and overwritten.
+    workspace.settings = normalize(await readJson(workspace.settingsFile, {}))
     await Promise.all([workspace.index.build(), workspace.sessions.load()])
     // Where agent writes used to wait for review, with the notes as they were before.
     // Left behind if it cannot be deleted (locked, say): nothing reads it any more.

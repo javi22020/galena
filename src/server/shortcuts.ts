@@ -4,7 +4,7 @@
 
 import path from 'node:path'
 import type { ShortcutKeys, ShortcutOverrides } from '../shared/types'
-import { configDir, HttpError, readJsonOr, writeJson } from './util'
+import { configDir, HttpError, isRecord, readJsonOr, writeJson } from './util'
 
 const ID = /^[A-Za-z][A-Za-z0-9]{0,39}$/
 /** A lowercase letter, or a `KeyboardEvent.code` such as `Space`, `Digit1` or `F5`. */
@@ -61,8 +61,4 @@ function parseKeys(id: string, value: unknown): ShortcutKeys {
     if (on) keys[modifier] = true
   }
   return keys
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

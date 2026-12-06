@@ -27,7 +27,7 @@ test('only a missing file reads as the fallback', async () => {
   // A folder where the file should be fails to read with something other than ENOENT.
   const folder = path.join(scratch, 'folder.json')
   await mkdir(folder)
-  await expect(readJson(folder, {})).rejects.toMatchObject({ code: 'EISDIR' })
+  await expect(readJson(folder, {})).rejects.toThrow(/EISDIR/)
 })
 
 test('a failed write leaves no temporary file behind', async () => {

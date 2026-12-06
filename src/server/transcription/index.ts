@@ -9,7 +9,7 @@
 import path from 'node:path'
 import type { TranscriptionModel, TranscriptionState } from '../../shared/types'
 import { serial } from '../../shared/serial'
-import { configDir, errorMessage, HttpError, readJson, readJsonOr, writeJson } from '../util'
+import { configDir, HttpError, readJson, readJsonOr, writeJson } from '../util'
 import { gemini } from './gemini'
 import type { TranscriptionProvider } from './provider'
 
@@ -55,7 +55,7 @@ export class Transcription {
   }
 
   private async apply(change: { key?: string | null; model?: string | null }): Promise<TranscriptionState> {
-    const { stored, provider, saved } = await this.load(true)
+    const { stored, provider, saved } = await this.load(readJson)
     const next = { ...saved }
     if (change.key === null) next.key = undefined
     else if (change.key !== undefined) {
@@ -92,12 +92,8 @@ export class Transcription {
   }
 
   /** A damaged file reads as empty, so the app still loads, but is never written over. */
-  private async load(forWrite = false) {
-    const value = await (forWrite
-      ? readJson<unknown>(this.file, {}).catch((error) => {
-          throw new Error(`Could not read ${this.file}: ${errorMessage(error)}`)
-        })
-      : readJsonOr<unknown>(this.file, {}))
+  private async load(read = readJsonOr) {
+    const value = await read<unknown>(this.file, {})
     const stored: Stored = value && typeof value === 'object' ? value : {}
     const provider = providers.find((p) => p.id === stored.provider) ?? providers[0]!
     const raw = stored.providers?.[provider.id]

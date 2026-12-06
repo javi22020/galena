@@ -57,6 +57,10 @@ export function isPortableName(name: string, platform: NodeJS.Platform = process
   return platform !== 'win32' || (!name.includes(':') && !DEVICE_NAME.test(name))
 }
 
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /** Turns a leading `~` into the home folder, as a shell would. */
 export function expandHome(dir: string): string {
   return dir.replace(/^~(?=$|[\\/])/, homedir())
@@ -69,14 +73,14 @@ export async function readJson<T>(file: string, fallback: T): Promise<T> {
     // Only a file that is not there yet is "no data": a damaged or unreadable
     // one must not be taken for empty and then overwritten.
     if (hasCode(error, 'ENOENT')) return fallback
-    throw error
+    throw new Error(`Could not read ${file}: ${errorMessage(error)}`, { cause: error })
   }
 }
 
 /** `readJson` for data that must not keep the app from loading: a damaged file is logged and read as `fallback`. */
 export function readJsonOr<T>(file: string, fallback: T): Promise<T> {
   return readJson(file, fallback).catch((error: unknown) => {
-    console.error(`Could not read ${file}:`, errorMessage(error))
+    console.error(errorMessage(error))
     return fallback
   })
 }
