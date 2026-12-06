@@ -42,10 +42,15 @@ export function pathAfterMove(path: string, from: string, to: string): string {
   return path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
 }
 
-/** The tabs with their paths after a move. */
-export function moveTabs<T extends { path: string }>(tabs: T[], from: string, to: string): T[] {
+/** The tabs with their paths after a move; with `only`, just the tabs with those ids move. */
+export function moveTabs<T extends { id: number; path: string }>(
+  tabs: T[],
+  from: string,
+  to: string,
+  only?: ReadonlySet<number>,
+): T[] {
   return tabs.map((tab) => {
-    const path = pathAfterMove(tab.path, from, to)
+    const path = only && !only.has(tab.id) ? tab.path : pathAfterMove(tab.path, from, to)
     return path === tab.path ? tab : { ...tab, path }
   })
 }

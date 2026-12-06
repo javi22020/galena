@@ -57,14 +57,16 @@ test('a failed move reverts only the tabs it moved', () => {
   const tabs = [
     { id: 1, path: 'dir/a.md' },
     { id: 2, path: 'keep.md' },
+    { id: 4, path: 'new/there.md' }, // already where the move leads
   ]
   const moved = moveTabs(tabs, 'dir', 'new')
-  expect(moved.map((t) => t.path)).toEqual(['new/a.md', 'keep.md'])
+  expect(moved.map((t) => t.path)).toEqual(['new/a.md', 'keep.md', 'new/there.md'])
   expect(moved[1]).toBe(tabs[1])
   // A tab was opened and another closed while the request ran.
-  const meanwhile = [moved[0]!, { id: 3, path: 'opened.md' }]
-  expect(moveTabs(meanwhile, 'new', 'dir')).toEqual([
+  const meanwhile = [moved[0]!, moved[2]!, { id: 3, path: 'opened.md' }]
+  expect(moveTabs(meanwhile, 'new', 'dir', new Set([1]))).toEqual([
     { id: 1, path: 'dir/a.md' },
+    { id: 4, path: 'new/there.md' },
     { id: 3, path: 'opened.md' },
   ])
 })
