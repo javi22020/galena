@@ -9,7 +9,7 @@ import {
   type SessionModeState,
   type SessionUpdate,
 } from '@agentclientprotocol/sdk'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -458,12 +458,8 @@ test('a chat that cannot be saved as the vault closes does not keep it from clos
   const items = [{ type: 'user' as const, text: 'Hi', context: [] }]
   const { session } = chat(undefined, { items }, dir) // a folder, which a file cannot replace
   const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-  try {
-    await session.close()
-    expect(error).toHaveBeenCalledWith('Could not save session:', expect.any(Error))
-  } finally {
-    error.mockRestore()
-  }
+  await session.close()
+  expect(error).toHaveBeenCalledWith('Could not save session:', expect.any(Error))
 })
 
 test('a turn that ends while the vault closes does not leave the idle timer armed', async () => {
@@ -490,10 +486,16 @@ test('saves are written in order, so the last change is the one kept', async () 
 })
 
 test('a save still waiting when the chat is deleted does not bring its file back', async () => {
-  const file = path.join(dir, 'chat.json')
-  const { session } = chat(undefined, { items: [{ type: 'agent', text: 'Hi' }] }, file)
+  const file = path.join(dir, 'sessions', 'chat.json')
+  await mkdir(path.dirname(file))
+  const meta = { id: 'chat', agentId: 'agent', title: 'New chat', updatedAt: 0 }
+  await writeFile(file, JSON.stringify({ meta, items: [{ type: 'agent', text: 'Hi' }] }))
+  const workspace = { vault: { configDir: dir, root: dir }, settings: { agents: {} }, broadcast: () => {} }
+  const sessions = new Sessions(workspace as unknown as ConstructorParameters<typeof Sessions>[0])
+  await sessions.load()
+  const session = sessions.get('chat')
   session.onUpdate(titled('Late'))
-  await session.delete()
+  await sessions.delete('chat')
   await session.settled()
   await expect(readFile(file, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
 })

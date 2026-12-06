@@ -241,8 +241,6 @@ export class Session {
   private run = serial()
   /** Deleted, or its vault closed: nothing of it is published or saved any more. */
   private ended = false
-  /** Deleted: a save still waiting for its turn must not bring the file back. */
-  private deleted = false
   /** The saves so far, one after another, so an older chat is never written over a newer one. */
   private writes = serial()
   private idle?: NodeJS.Timeout
@@ -344,7 +342,7 @@ export class Session {
       if (typeof value === 'string' && option.category && REMEMBERED.has(option.category)) {
         this.owner.remember(this.meta.agentId, configId, value)
       }
-      this.saveSoon()
+      void this.save()
       this.armIdle()
     })
   }
@@ -371,7 +369,6 @@ export class Session {
   /** Ends the chat for good, and its ACP session with it. */
   async delete(): Promise<void> {
     this.ended = true
-    this.deleted = true
     clearTimeout(this.idle)
     this.cancelPermissions()
     await this.run(async () => {
@@ -397,8 +394,7 @@ export class Session {
     // Taken before anything else can change the chat: what happens after is not kept.
     const saved = this.save()
     this.ended = true
-    // Not kept, but the vault still closes and its agents are still stopped.
-    await saved.catch((error) => console.error('Could not save session:', error))
+    await saved
   }
 
   onUpdate(update: SessionUpdate): void {
@@ -410,7 +406,7 @@ export class Session {
     if (this.replaying) return
     if (update.sessionUpdate === 'session_info_update' && update.title) {
       this.meta.title = update.title
-      this.saveSoon()
+      void this.save()
       this.publish()
     }
     this.emit({ type: 'update', update })
@@ -474,7 +470,7 @@ export class Session {
       if (error instanceof Unresumable) {
         this.meta.unresumable = true
         this.setStatus('stopped', UNRESUMABLE)
-        await this.save().catch((cause) => console.error('Could not save session:', cause))
+        await this.save()
         throw new HttpError(409, UNRESUMABLE)
       }
       if (host && error instanceof RequestError && error.code === AUTH_REQUIRED) {
@@ -619,7 +615,7 @@ export class Session {
     this.cancelPermissions()
     this.meta.updatedAt = Date.now()
     this.setStatus(this.live ? 'ready' : 'stopped', error)
-    await this.save().catch((cause) => console.error('Could not save session:', cause))
+    await this.save()
   }
 
   private promptBlocks(host: AgentHost, text: string, context: ContextRef[], activeNote?: string): ContentBlock[] {
@@ -669,15 +665,12 @@ export class Session {
     this.workspace.broadcast({ type: 'session', meta: this.meta })
   }
 
-  private saveSoon(): void {
-    void this.save().catch((cause) => console.error('Could not save session:', cause))
-  }
-
   /** Resolves once everything saved so far is on disk, or has failed. */
   settled(): Promise<void> {
     return this.writes(async () => {})
   }
 
+  /** A save that fails is only logged: the chat goes on, and the vault still closes. */
   private save(): Promise<void> {
     if (this.ended || this.meta.draft) return Promise.resolve()
     const { id, agentId, title, updatedAt, unresumable } = this.meta
@@ -687,8 +680,6 @@ export class Session {
       chosen: this.chosen,
       items: this.chat.items,
     }
-    return this.writes(async () => {
-      if (!this.deleted) await writeJson(this.file, stored)
-    })
+    return this.writes(() => writeJson(this.file, stored)).catch((error) => console.error('Could not save session:', error))
   }
 }
