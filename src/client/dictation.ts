@@ -32,7 +32,7 @@ interface DictationState {
 export const useDictation = create<DictationState>(() => ({ status: 'idle', target: null, elapsed: 0, error: null }))
 
 /** Formats the browser may record in, best first; all of them are accepted by the server. */
-const FORMATS = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm', 'audio/ogg']
+const FORMATS = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm', 'audio/ogg', 'audio/mp4']
 /** Plenty for speech, and about 7 MB per 30 minutes. */
 const BITS_PER_SECOND = 32_000
 const PIECE_MIN_MS = 25 * 60_000
@@ -65,6 +65,10 @@ class Recording {
   private dropped = false
   /** Cancels the transcriptions still on their way when the recording is discarded. */
   private readonly requests = new AbortController()
+  /** The piece being sent off, if one is: a stop that comes meanwhile waits for it. */
+  private ending: Promise<void> = Promise.resolve()
+  /** Set once stopped: no new piece starts. */
+  private stopped = false
 
   constructor(
     private readonly stream: MediaStream,
@@ -79,7 +83,7 @@ class Recording {
     // A microphone unplugged or taken away ends the recording, keeping what it got.
     for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => void stopDictation())
     this.startPiece()
-    this.timer = window.setInterval(() => this.tick(), TICK_MS)
+    this.timer = window.setInterval(() => void this.tick(), TICK_MS)
   }
 
   /** The loudness of the last moment of sound, from 0 up. */
@@ -90,13 +94,14 @@ class Recording {
     return Math.sqrt(sum / this.samples.length)
   }
 
+  // Between two pieces the recorder is briefly inactive: the next one starts paused.
   pause(): void {
-    this.recorder.pause()
+    if (this.recorder.state === 'recording') this.recorder.pause()
   }
 
   resume(): void {
     this.lastTick = performance.now()
-    this.recorder.resume()
+    if (this.recorder.state === 'paused') this.recorder.resume()
     // A click: the moment a browser lets a suspended context start.
     void this.context.resume().catch(() => {})
   }
@@ -105,6 +110,7 @@ class Recording {
   async stop(): Promise<void> {
     // Right away, so that a second click or the microphone going away does not stop it twice.
     useDictation.setState({ status: 'transcribing', error: null })
+    this.stopped = true
     clearInterval(this.timer)
     await this.endPiece()
     this.release()
@@ -119,6 +125,7 @@ class Recording {
 
   discard(): void {
     this.dropped = true
+    this.stopped = true
     this.requests.abort()
     clearInterval(this.timer)
     if (this.recorder.state !== 'inactive') this.recorder.stop()
@@ -134,13 +141,15 @@ class Recording {
     this.recorder = new MediaRecorder(this.stream, { mimeType: this.mimeType, audioBitsPerSecond: BITS_PER_SECOND })
     this.recorder.addEventListener('dataavailable', (event) => chunks.push(event.data))
     this.recorder.start()
+    // Paused while the last piece was being ended.
+    if (useDictation.getState().status === 'paused') this.recorder.pause()
   }
 
   /** Stops the piece being recorded and sends it off; resolves once it is sent. */
   private endPiece(): Promise<void> {
     const { recorder, chunks } = this
-    if (recorder.state === 'inactive') return Promise.resolve()
-    return new Promise((resolve) => {
+    if (recorder.state === 'inactive') return this.ending
+    this.ending = new Promise((resolve) => {
       recorder.addEventListener(
         'stop',
         () => {
@@ -156,9 +165,10 @@ class Recording {
       )
       recorder.stop()
     })
+    return this.ending
   }
 
-  private tick(): void {
+  private async tick(): Promise<void> {
     const now = performance.now()
     const passed = now - this.lastTick
     this.lastTick = now
@@ -172,8 +182,9 @@ class Recording {
     const elapsed = Math.floor(this.recordedMs / 1000)
     if (elapsed !== useDictation.getState().elapsed) useDictation.setState({ elapsed })
     if (this.pieceMs >= PIECE_MAX_MS || (this.pieceMs >= PIECE_MIN_MS && this.quietMs >= SILENCE_MS)) {
-      void this.endPiece()
-      this.startPiece()
+      // Ended first, so that the pieces keep the order they were recorded in.
+      await this.endPiece()
+      if (!this.stopped) this.startPiece()
     }
   }
 
@@ -210,6 +221,8 @@ function release(stream: MediaStream, context: AudioContext): void {
 }
 
 let recording: Recording | null = null
+/** Counts the dictations started and discarded, to tell if one was replaced while it was starting. */
+let generation = 0
 
 function reset(): void {
   recording = null
@@ -226,30 +239,34 @@ export async function startDictation(target: DictationTarget): Promise<void> {
   if (useDictation.getState().status !== 'idle') return
   const mimeType = FORMATS.find((format) => window.MediaRecorder?.isTypeSupported(format))
   if (!mimeType) return void toast.error('This browser cannot record audio in a format that can be transcribed')
+  const mine = ++generation
   useDictation.setState({ status: 'starting', target, elapsed: 0, error: null })
   // Made before asking for the microphone, while the click or key press that
   // started the dictation still counts: Safari keeps a context made later
   // suspended, and it would hear nothing.
-  const context = new AudioContext()
-  void context.resume().catch(() => {})
-  let stream: MediaStream
+  let context: AudioContext | undefined
+  let stream: MediaStream | undefined
   try {
+    context = new AudioContext()
+    void context.resume().catch(() => {})
     // Echo cancellation mutes the first seconds of speech.
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true },
     })
+    // Discarded while the browser asked for the microphone, maybe for another dictation.
+    if (mine !== generation) return release(stream, context)
+    const analyser = context.createAnalyser()
+    analyser.fftSize = 2048
+    context.createMediaStreamSource(stream).connect(analyser)
+    recording = new Recording(stream, context, analyser, mimeType, target, useStore.getState().active)
+    useDictation.setState({ status: 'recording' })
   } catch (error) {
-    void context.close().catch(() => {})
+    if (stream && context) release(stream, context)
+    else void context?.close().catch(() => {})
+    if (mine !== generation) return
     reset()
-    return void toast.error(microphoneError(error))
+    toast.error(microphoneError(error))
   }
-  // Closed or discarded while the browser asked for the microphone.
-  if (useDictation.getState().status !== 'starting') return release(stream, context)
-  const analyser = context.createAnalyser()
-  analyser.fftSize = 2048
-  context.createMediaStreamSource(stream).connect(analyser)
-  recording = new Recording(stream, context, analyser, mimeType, target, useStore.getState().active)
-  useDictation.setState({ status: 'recording' })
 }
 
 export function pauseDictation(): void {
@@ -296,6 +313,7 @@ export function toggleDictation(): boolean {
 
 /** Throws away the recording and anything still being transcribed. */
 export function discardDictation(): void {
+  generation++
   recording?.discard()
   reset()
 }

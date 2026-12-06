@@ -1,5 +1,15 @@
-import { expect, test } from 'vitest'
-import { createGalena } from './app'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterAll, expect, test, vi } from 'vitest'
+import type { Galena } from './app'
+
+// Opening a vault adds it to the recent ones, kept in the user's config
+// folder; this points that elsewhere before anything reads where it is.
+const scratch = await mkdtemp(path.join(tmpdir(), 'galena-app-'))
+vi.stubEnv('XDG_CONFIG_HOME', path.join(scratch, 'config'))
+const { createGalena } = await import('./app')
+const { Workspace } = await import('./workspace')
 
 // No vault is open, so a request that gets past the guard is answered with 409
 // before anything is read or written; one the guard stops, with 403.
@@ -7,6 +17,8 @@ const PASSED = 409
 const REFUSED = 403
 
 const { app } = await createGalena({})
+
+afterAll(() => rm(scratch, { recursive: true, force: true }))
 
 async function status(method: string, headers: Record<string, string>): Promise<number> {
   const body = method === 'GET' ? undefined : '{}'
@@ -53,4 +65,181 @@ test('a WebSocket is opened only by the app, since its messages can be read by w
   expect(await status('GET', upgrade)).toBe(REFUSED)
   expect(await status('GET', { ...upgrade, origin: 'https://evil.example' })).toBe(REFUSED)
   expect(await status('GET', { ...upgrade, origin: `http://${host}` })).toBe(PASSED)
+})
+
+test('the host may be written in any case', async () => {
+  expect(await status('GET', { host: 'LocalHost:5173' })).toBe(PASSED)
+  expect(await status('POST', { host: 'LOCALHOST:5173', origin: 'http://localhost:5173' })).toBe(PASSED)
+})
+
+test('every answer, a refusal included, forbids being embedded in another site', async () => {
+  for (const headers of [{ host: 'evil.example' }, { host: '127.0.0.1:5173' }]) {
+    const response = await app.request('/api/file', { headers })
+    expect(response.headers.get('cross-origin-resource-policy'), headers.host).toBe('same-origin')
+    expect(response.headers.get('x-frame-options'), headers.host).toBe('DENY')
+    expect(response.headers.get('content-security-policy'), headers.host).toBe("frame-ancestors 'none'")
+  }
+})
+
+const host = '127.0.0.1:5173'
+const sameOrigin = { host, origin: `http://${host}`, 'content-type': 'application/json' }
+
+async function open(galena: Galena, dir: string): Promise<Response> {
+  return galena.app.request('/api/vault', { method: 'POST', headers: sameOrigin, body: JSON.stringify({ path: dir }) })
+}
+
+/** Runs `run` on a Galena with a new, empty vault open, and closes it. */
+async function withVault(name: string, run: (galena: Galena) => Promise<void>): Promise<void> {
+  const root = path.join(scratch, name)
+  await mkdir(root)
+  const galena = await createGalena({ vault: root })
+  try {
+    await run(galena)
+  } finally {
+    await galena.close()
+  }
+}
+
+test('a body that is not a JSON object is refused as a bad request', async () => {
+  await withVault('bodies', async (galena) => {
+    const put = (body: string) => galena.app.request('/api/file', { method: 'PUT', headers: sameOrigin, body })
+    expect((await put('{"path": "a.md"')).status).toBe(400)
+    expect((await put('')).status).toBe(400)
+    expect((await put('null')).status).toBe(400)
+    expect((await put('[]')).status).toBe(400)
+    expect((await put('"text"')).status).toBe(400)
+    expect((await put(JSON.stringify({ path: 'a.md', content: 'hi' }))).status).toBe(200)
+  })
+})
+
+test('a JSON body has a size limit, and a note below it goes through', async () => {
+  await withVault('limit', async (galena) => {
+    const put = (content: string) =>
+      galena.app.request('/api/file', { method: 'PUT', headers: sameOrigin, body: JSON.stringify({ path: 'a.md', content }) })
+    expect((await put('x'.repeat(5 * 1024 * 1024))).status).toBe(200)
+    expect((await put('x'.repeat(33 * 1024 * 1024))).status).toBe(413)
+  })
+})
+
+test('an image of a kind that is not accepted is refused before its bytes are read', async () => {
+  await withVault('images', async (galena) => {
+    const request = new Request(`http://${host}/api/image?name=notes.txt`, {
+      method: 'POST',
+      headers: { host, origin: sameOrigin.origin },
+      body: 'text',
+    })
+    const arrayBuffer = vi.spyOn(Request.prototype, 'arrayBuffer')
+    expect((await galena.app.request(request)).status).toBe(415)
+    expect(arrayBuffer).not.toHaveBeenCalled()
+    arrayBuffer.mockRestore()
+  })
+})
+
+test('vaults opened at the same time are opened one after another, each closing the one before', async () => {
+  const dirs = await Promise.all(['one', 'two', 'three'].map(async (name) => {
+    const dir = path.join(scratch, name)
+    await mkdir(dir)
+    return dir
+  }))
+  const galena = await createGalena({})
+  const opened = vi.spyOn(Workspace, 'open')
+  const closed = vi.spyOn(Workspace.prototype, 'close')
+  try {
+    const answers = await Promise.all([dirs[0], dirs[1], dirs[2], dirs[0]].map((dir) => open(galena, dir!)))
+    expect(answers.map((r) => r.status)).toEqual([200, 200, 200, 200])
+    expect(opened).toHaveBeenCalledTimes(4)
+    expect(closed).toHaveBeenCalledTimes(3)
+    // Never two open at once: each was closed before the next one started opening.
+    for (const [index, order] of closed.mock.invocationCallOrder.entries()) {
+      expect(order).toBeLessThan(opened.mock.invocationCallOrder[index + 1]!)
+    }
+    const state = await (await galena.app.request('/api/state', { headers: { host } })).json()
+    expect(state.vault.path).toContain('one')
+    const recents: string[] = state.recents
+    expect(new Set(recents).size).toBe(recents.length)
+    expect(recents.slice(0, 3).map((r) => path.basename(r))).toEqual(['one', 'three', 'two'])
+  } finally {
+    await galena.close()
+    expect(closed).toHaveBeenCalledTimes(4)
+    opened.mockRestore()
+    closed.mockRestore()
+  }
+})
+
+test('an unreadable list of recent vaults starts over instead of keeping vaults from opening', async () => {
+  const dir = path.join(scratch, 'after-corrupt')
+  await mkdir(dir)
+  await mkdir(path.join(scratch, 'config', 'galena'), { recursive: true })
+  await writeFile(path.join(scratch, 'config', 'galena', 'recents.json'), '{ not json')
+  const galena = await createGalena({})
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    expect((await open(galena, dir)).status).toBe(200)
+    const state = await (await galena.app.request('/api/state', { headers: { host } })).json()
+    expect(state.recents).toEqual([dir])
+  } finally {
+    await galena.close()
+    error.mockRestore()
+  }
+})
+
+test('a vault opens even when the list of recent vaults cannot be saved', async () => {
+  const dir = path.join(scratch, 'recents-unwritable')
+  const recents = path.join(scratch, 'config', 'galena', 'recents.json')
+  await mkdir(dir)
+  await rm(recents, { force: true })
+  await mkdir(path.join(recents, 'in-the-way'), { recursive: true }) // a folder cannot be written over
+  const galena = await createGalena({})
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    expect((await open(galena, dir)).status).toBe(200)
+    const state = await (await galena.app.request('/api/state', { headers: { host } })).json()
+    expect(state.vault.path).toBe(dir)
+  } finally {
+    await galena.close()
+    error.mockRestore()
+    await rm(recents, { recursive: true })
+  }
+})
+
+test('when a vault cannot be opened, none is left open and the error is the one reported', async () => {
+  const good = path.join(scratch, 'was-open')
+  const bad = path.join(scratch, 'broken')
+  await mkdir(good)
+  await mkdir(path.join(bad, '.galena'), { recursive: true })
+  await writeFile(path.join(bad, '.galena', 'config.json'), '{ not json')
+  const galena = await createGalena({ vault: good })
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    const answer = await open(galena, bad)
+    expect(answer.status).toBe(500)
+    expect((await answer.json()).error).toContain('config.json')
+    const state = await (await galena.app.request('/api/state', { headers: { host } })).json()
+    expect(state.vault).toBeNull()
+    // The one that was open can be opened again.
+    expect((await open(galena, good)).status).toBe(200)
+  } finally {
+    await galena.close()
+    error.mockRestore()
+  }
+})
+
+test('a body over the limit sent without a length is refused too, not failed', async () => {
+  await withVault('chunked', async (galena) => {
+    const chunk = new Uint8Array(1024 * 1024).fill(120)
+    let sent = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent++ < 40) controller.enqueue(chunk)
+        else controller.close()
+      },
+    })
+    const response = await galena.app.request('/api/file', {
+      method: 'PUT',
+      headers: sameOrigin,
+      body,
+      duplex: 'half',
+    } as RequestInit)
+    expect(response.status).toBe(413)
+  })
 })

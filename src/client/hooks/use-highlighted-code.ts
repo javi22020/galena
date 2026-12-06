@@ -20,7 +20,10 @@ export function useHighlightedCode(value: string, language: string) {
           setLoaded({ language, highlighter: next })
         }
       })
-      .catch(() => {})
+      .catch((error: unknown) => {
+        // The code stays plain; this is only for whoever looks at the console.
+        console.error(`Could not load the highlighter for ${language}`, error)
+      })
 
     return () => {
       cancelled = true

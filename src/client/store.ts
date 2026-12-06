@@ -18,8 +18,18 @@ import {
   type Settings,
   type TranscriptionState,
 } from '../shared/types'
-import { api, type GitBody } from './api'
+import { api, ApiError, type GitBody } from './api'
 import { AGENT_OVERLAY, EXPLORER_OVERLAY, PANEL_SHARE, type Side } from './lib/layout'
+import {
+  chatStep,
+  lastWins,
+  missedEvents,
+  moveTabs,
+  movedTabs,
+  parseServerEvent,
+  pathAfterMove,
+  untitledPath,
+} from './store-logic'
 
 /** Where the window layout is kept. */
 const LAYOUT_KEY = 'galena.layout'
@@ -133,13 +143,21 @@ export const useStore = create<State>(() => ({
 
 const { getState: get, setState: set } = useStore
 
+const noEditor = { flush: async () => true, insert: () => false }
+
 /** Lets the store reach the editor, which lives outside React state. */
 export const editorHooks: {
-  /** Saves pending edits of the note on screen. */
-  flush: () => Promise<void>
+  /** Saves pending edits of the note on screen; false if they are still unsaved (the save failed, or a conflict is open). */
+  flush: () => Promise<boolean>
   /** Puts text at the cursor of the note on screen; says whether there was one to put it in. */
   insert: (text: string) => boolean
-} = { flush: async () => {}, insert: () => false }
+} = { ...noEditor }
+
+/** Detaches the editor from the store, unless another one has taken its place. */
+export function releaseEditor(hooks: Partial<typeof editorHooks>): void {
+  if (editorHooks.flush === hooks.flush) editorHooks.flush = noEditor.flush
+  if (editorHooks.insert === hooks.insert) editorHooks.insert = noEditor.insert
+}
 
 /** Lets the dictation reach the agent's message box, whose text lives in its component. */
 export const composerHooks: {
@@ -173,11 +191,30 @@ export function showImage(path: string): void {
 
 // Startup and connection
 
-/** Loads everything from the server; also used to recover after a reconnect. */
-export async function sync(): Promise<void> {
+let syncTimer: number | undefined
+
+/** Tries again later, replacing any retry already waiting. */
+function syncLater(ms: number): void {
+  clearTimeout(syncTimer)
+  syncTimer = window.setTimeout(() => void sync(), ms)
+}
+
+/**
+ * Loads everything from the server; also used to recover after a reconnect.
+ * A call while another is running waits for it, and asks for one more pass
+ * afterwards, so what changed in between is not missed.
+ */
+export const sync = lastWins<void>(load)
+
+async function load(): Promise<void> {
+  // Tabs opened while everything loads are not checked against what was loaded before them.
+  const tabsBefore = new Set(get().tabs.map((tab) => tab.id))
   try {
     const state = await api.state()
     if (!state.vault) return set({ phase: 'home', ...state })
+    // Listening before loading, so that nothing that happens meanwhile is missed.
+    // The chat on screen is stale from here on; its live events wait for its new snapshot.
+    set({ chat: null })
     connect()
     const [entries, settings, sessions, transcription] = await Promise.all([
       api.tree(),
@@ -186,10 +223,23 @@ export async function sync(): Promise<void> {
       api.transcription(),
     ])
     const agentId = get().agentId in settings.agents ? get().agentId : firstAgent(settings)
-    set({ phase: 'workspace', ...state, entries, settings, sessions, transcription, agentId })
+    savedSettings = settings
+    set({
+      phase: 'workspace',
+      ...state,
+      entries,
+      settings,
+      sessions,
+      transcription,
+      agentId,
+      fsTick: get().fsTick + 1,
+    })
     refreshGit()
+    // Open notes may have changed while the connection was down.
+    const notes = new Set(entries.map((entry) => entry.path))
+    for (const event of missedEvents(get().tabs, notes, tabsBefore)) for (const listener of fsListeners) listener(event)
   } catch {
-    setTimeout(() => void sync(), 2000) // the server is unreachable; keep trying
+    syncLater(2000) // the server is unreachable; keep trying
     return
   }
   api.agents().then((agents) => set({ agents }), showError)
@@ -204,10 +254,13 @@ let socket: WebSocket | undefined
 function connect(): void {
   if (socket) return
   socket = new WebSocket(`ws://${location.host}/api/ws`)
-  socket.onmessage = (message) => onServerEvent(JSON.parse(message.data))
+  socket.onmessage = (message) => {
+    const event = parseServerEvent(message.data)
+    if (event) onServerEvent(event)
+  }
   socket.onclose = () => {
     socket = undefined
-    setTimeout(() => void sync(), 1000)
+    syncLater(1000)
   }
 }
 
@@ -243,14 +296,24 @@ function onServerEvent(event: ServerEvent): void {
 // Vault and files
 
 export async function openVault(path: string): Promise<void> {
-  await api.openVault(path)
-  set(emptyVault)
-  await sync()
+  await switchVault(() => api.openVault(path))
 }
 
 /** Makes a new folder inside `parent` and opens it as a vault. */
 export async function createVault(parent: string, name: string): Promise<void> {
-  await api.createVault(parent, name)
+  await switchVault(() => api.createVault(parent, name))
+}
+
+async function switchVault(open: () => Promise<unknown>): Promise<void> {
+  try {
+    await open()
+  } catch (error) {
+    // The vault that was open may have been closed on the way: if so, nothing
+    // is left to go back to, and the user stays where vaults are chosen.
+    const state = await api.state().catch(() => null)
+    if (state && !state.vault) set({ ...emptyVault, ...state })
+    throw error
+  }
   set(emptyVault)
   await sync()
 }
@@ -278,7 +341,14 @@ export function openNote(path: string, line?: number): void {
 }
 
 export async function closeTab(id: number): Promise<void> {
-  if (get().active === id) await editorHooks.flush()
+  // Edits that could not be saved stay on screen rather than being thrown away.
+  if (get().active === id && !(await editorHooks.flush())) {
+    // A failed write has already shown its error; a conflict has not.
+    if (get().tabs.find((t) => t.id === id)?.conflict) {
+      showError(new Error('This note has a conflict to resolve before it can be closed.'))
+    }
+    return
+  }
   const { tabs, active } = get()
   const index = tabs.findIndex((t) => t.id === id)
   if (index < 0) return
@@ -310,27 +380,42 @@ export async function createEntry(path: string, type: NewEntryType): Promise<voi
   if (type === 'file') openNote(path)
 }
 
+const MAX_NAME_TRIES = 20
+
 /** Creates an empty note at the vault root and opens it. */
 export async function newNote(): Promise<void> {
   const taken = new Set(get().entries.map((entry) => entry.path))
-  let name = 'Untitled'
-  for (let n = 1; taken.has(`${name}.md`); n++) name = `Untitled ${n}`
-  await createEntry(`${name}.md`, 'file')
+  for (let attempt = 1; ; attempt++) {
+    const path = untitledPath(taken)
+    try {
+      return await createEntry(path, 'file')
+    } catch (error) {
+      // `entries` lags behind the disk: a name that looked free may just have been taken.
+      const nameTaken = error instanceof ApiError && error.status === 409 && error.message.startsWith('Already exists')
+      if (!nameTaken || attempt >= MAX_NAME_TRIES) throw error
+      taken.add(path)
+    }
+  }
 }
 
 /** Renames or moves a note or folder, keeping its open tabs. */
 export async function movePath(from: string, to: string): Promise<void> {
   if (from === to) return
   // Pending edits must reach the old path before it moves.
-  await editorHooks.flush()
-  const before = get().tabs
-  const moved = (path: string) =>
-    path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
-  set({ tabs: before.map((tab) => ({ ...tab, path: moved(tab.path) })) })
+  if (!(await editorHooks.flush())) {
+    const shown = activeTab()
+    if (shown && pathAfterMove(shown.path, from, to) !== shown.path) {
+      throw new Error('The open note has unsaved changes that could not be saved, so it was not moved.')
+    }
+  }
+  const moved = movedTabs(get().tabs, from, to)
+  set({ tabs: moveTabs(get().tabs, from, to) })
   try {
     await api.move(from, to)
   } catch (error) {
-    set({ tabs: before })
+    // Only the tabs this move changed go back: one that was already at `to`
+    // stays there, and so does what happened to the others meanwhile.
+    set({ tabs: moveTabs(get().tabs, to, from, moved) })
     throw error
   }
 }
@@ -339,13 +424,25 @@ export async function removePath(path: string): Promise<void> {
   await api.remove(path)
 }
 
-export async function saveSettings(settings: Settings): Promise<void> {
-  set({ settings }) // optimistic; the server answers with the normalised version
+/** What the server last gave, to go back to when a save fails. */
+let savedSettings = defaultSettings
+
+// One request at a time, so they reach the server in order and it ends on the latest value.
+const sendSettings = lastWins<Settings>(async (settings, isLatest) => {
   try {
-    set({ settings: await api.saveSettings(settings) })
+    const confirmed = await api.saveSettings(settings)
+    savedSettings = confirmed
+    // Of several saves in a row (a slider drag), the last one decides what is shown.
+    if (isLatest()) set({ settings: confirmed })
   } catch (error) {
     showError(error)
+    if (isLatest()) set({ settings: savedSettings })
   }
+})
+
+export async function saveSettings(settings: Settings): Promise<void> {
+  set({ settings }) // optimistic; the server answers with the normalised version
+  await sendSettings(settings)
   if (!(get().agentId in get().settings.agents)) {
     set({ agentId: firstAgent(get().settings) })
     // A chat from history stays on screen; an empty one follows the agent.
@@ -420,28 +517,49 @@ export function openGitFile(path: string): void {
 /** Live events for a session whose snapshot is still loading. */
 let buffered: ChatMessage[] = []
 
+/** Counts the chats asked for, so that only the last one may change the screen. */
+let chatLoad = 0
+
 export async function selectChat(id: string): Promise<void> {
+  const load = ++chatLoad
   buffered = []
   set({ chatId: id, chat: null })
   try {
     const detail = await api.session(id)
-    if (get().chatId !== id) return
+    // Choosing A, then B, then A again must not let the first answer in,
+    // and neither must a chat that was left without choosing another.
+    if (load !== chatLoad || get().chatId !== id) return
     set({ chat: detail })
     buffered.splice(0).forEach(onChatMessage)
   } catch (error) {
     showError(error)
-    if (get().chatId === id) set({ chatId: null, chat: emptyChat })
+    if (load === chatLoad) set({ chatId: null, chat: emptyChat })
   }
 }
 
 /** Shows the empty chat of the selected agent and starts the agent, so it is ready to type to. */
-export async function newChat(): Promise<void> {
+export function newChat(): Promise<void> {
+  const { agentId } = get()
+  // Two passes asking at once make one draft, not two.
+  if (drafting?.agentId === agentId) return drafting.done
+  const done = draftChat().finally(() => {
+    if (drafting?.done === done) drafting = undefined
+  })
+  drafting = { agentId, done }
+  return done
+}
+
+let drafting: { agentId: string; done: Promise<void> } | undefined
+
+async function draftChat(): Promise<void> {
   const { agentId } = get()
   if (!agentId) return set({ chatId: null, chat: emptyChat })
   const meta = await api.draft(agentId).catch(showError)
-  if (!meta || get().agentId !== agentId) return // failed, or another agent was picked meanwhile
+  if (get().agentId !== agentId) return // another agent was picked meanwhile
+  if (!meta) return set({ chatId: null, chat: emptyChat }) // the failure is on screen; no chat to show
   if (!get().sessions.some((s) => s.id === meta.id)) set({ sessions: [meta, ...get().sessions] })
   await selectChat(meta.id)
+  if (get().chatId !== meta.id) return // another chat was chosen while this one loaded
   try {
     await api.start(meta.id)
   } catch (error) {
@@ -514,7 +632,11 @@ function patchLayout(patch: Partial<Layout>): Layout {
   ) {
     return current
   }
-  localStorage.setItem(LAYOUT_KEY, JSON.stringify(next))
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(next))
+  } catch {
+    // Storage is unavailable or full; the layout still changes, it is just not remembered.
+  }
   return next
 }
 
@@ -562,8 +684,10 @@ function onChatMessage(message: ChatMessage): void {
   const { chatId, chat } = get()
   if (message.sessionId !== chatId) return
   if (!chat) return void buffered.push(message)
-  // The snapshot already contains every event up to its own `seq`.
-  if (message.seq <= chat.seq) return
+  const step = chatStep(chat.seq, message.seq)
+  if (step === 'stale') return
+  // Events were missed: what is on screen cannot be trusted, so load it again.
+  if (step === 'gap') return void selectChat(message.sessionId)
   set({ chat: { ...applyEvent(chat, message.event), seq: message.seq } })
 }
 

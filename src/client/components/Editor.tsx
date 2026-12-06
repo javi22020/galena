@@ -113,7 +113,7 @@ export function Editor({ leading, trailing, inert }: EditorProps) {
             </AnimatePresence>
           </motion.div>
         )}
-        <IconButton label="New note" onClick={() => newNote().catch(showError)}>
+        <IconButton label="New note" onClick={() => void newNote().catch(showError)}>
           <Plus />
         </IconButton>
         <span className="flex-1" />
@@ -219,16 +219,28 @@ function Breadcrumb({ path }: { path: string }) {
 function Backlinks({ path }: { path: string }) {
   const fsTick = useStore((s) => s.fsTick)
   const [links, setLinks] = useState<LineMatch[]>([])
+  const [failed, setFailed] = useState<string | null>(null)
 
   useEffect(() => {
     let stale = false
     api.backlinks(path).then(
-      (found) => stale || setLinks(found),
-      () => stale || setLinks([]),
+      (found) => {
+        if (stale) return
+        setLinks(found)
+        setFailed(null)
+      },
+      (error) => {
+        if (stale) return
+        setLinks([])
+        setFailed(error instanceof Error ? error.message : String(error))
+      },
     )
     return () => void (stale = true)
   }, [path, fsTick])
 
+  if (failed !== null) {
+    return <p className="mt-14 border-t pt-5 text-[13px] wrap-anywhere text-destructive">Could not load backlinks: {failed}</p>
+  }
   if (!links.length) return null
   return (
     <motion.section {...enterProps} className="mt-14 border-t pt-5">

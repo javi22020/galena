@@ -19,7 +19,7 @@ import { languages } from '@codemirror/language-data'
 import { unifiedMergeView } from '@codemirror/merge'
 import { search, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorSelection, type Extension } from '@codemirror/state'
-import { EditorView, highlightSpecialChars, keymap, type ViewUpdate } from '@codemirror/view'
+import { EditorView, highlightSpecialChars, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { classHighlighter, tags as t } from '@lezer/highlight'
 import { noteName, parentOf } from '../shared/links'
 import { api } from './api'
@@ -122,7 +122,7 @@ export function mergeExtensions(original: string, onUpdate: (update: ViewUpdate)
     syntaxHighlighting(highlightStyle),
     syntaxHighlighting(classHighlighter),
     EditorView.lineWrapping,
-    EditorView.darkTheme.of(document.documentElement.classList.contains('dark')),
+    followDarkTheme(),
     theme,
     mergeTheme,
     unifiedMergeView({ original, mergeControls: chunkButton, gutter: false }),
@@ -130,11 +130,38 @@ export function mergeExtensions(original: string, onUpdate: (update: ViewUpdate)
   ]
 }
 
+const isDark = () => document.documentElement.classList.contains('dark')
+
+/** Tells the editor whether the app is dark, now and whenever the theme changes. */
+function followDarkTheme(): Extension {
+  // Read for each editor, so one made after a theme change starts right.
+  const dark = new Compartment()
+  return [
+    dark.of(EditorView.darkTheme.of(isDark())),
+    ViewPlugin.define((view) => {
+      let wasDark = isDark()
+      // Other class changes (the theme picker's own) leave the editor alone.
+      const observer = new MutationObserver(() => {
+        if (isDark() === wasDark) return
+        wasDark = isDark()
+        view.dispatch({ effects: dark.reconfigure(EditorView.darkTheme.of(wasDark)) })
+      })
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+      return { destroy: () => observer.disconnect() }
+    }),
+  ]
+}
+
 /** The buttons over each difference: accepting keeps the document's text, rejecting the original's. */
 function chunkButton(type: 'accept' | 'reject', action: (event: MouseEvent) => void): HTMLElement {
   const button = document.createElement('button')
+  button.type = 'button'
   button.textContent = type === 'accept' ? 'Use incoming' : 'Keep local'
   button.onmousedown = action
+  // The keyboard activates it with a click that has no pointer behind it.
+  button.onclick = (event) => {
+    if (event.detail === 0) action(event)
+  }
   return button
 }
 
@@ -207,7 +234,7 @@ async function addImages(view: EditorView, files: File[]): Promise<void> {
   const paths = uploads.flatMap((upload) => (upload.status === 'fulfilled' ? [upload.value] : []))
   // Another note may be on screen by now; the path is read again, as it may have moved.
   const note = activeTab()
-  if (!paths.length || note?.id !== tab.id) return
+  if (!paths.length || note?.id !== tab.id || note.conflict || !view.dom.isConnected) return
   const links = paths.map((path) => `![](${relativeUrl(parentOf(note.path), path)})`)
   view.dispatch(view.state.replaceSelection(links.join('\n')))
 }

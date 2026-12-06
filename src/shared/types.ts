@@ -53,7 +53,7 @@ export interface Settings {
 }
 
 export const defaultSettings: Settings = {
-  agents: { 'claude-acp': {}, 'codex-acp': {} },
+  agents: {},
   editor: { fontSize: 15, lineWrap: true, fonts: { heading: 'geist', text: 'geist', code: 'geist-mono' } },
   git: { excludeGalena: true, parentRepo: false },
 }
@@ -175,8 +175,8 @@ export interface ContextRef {
 
 export type ChatItem =
   | { type: 'user'; text: string; context: ContextRef[]; activeNote?: string }
-  | { type: 'agent'; text: string }
-  | { type: 'thought'; text: string }
+  | { type: 'agent'; text: string; messageId?: string }
+  | { type: 'thought'; text: string; messageId?: string }
   | {
       type: 'tool'
       id: string
@@ -221,6 +221,8 @@ export interface SessionMeta {
   draft: boolean
   /** The agent's selectors (model, effort…), kept while the chat is idle; gone once its process ends. */
   configOptions?: SessionConfigOption[]
+  /** The agent cannot reopen this chat's ACP session; the transcript stays readable but the chat cannot continue. */
+  unresumable?: boolean
 }
 
 export interface SessionDetail extends ChatState {

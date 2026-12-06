@@ -8,7 +8,12 @@ const root = document.documentElement
 
 /** The user's choice, if they made one; otherwise the theme follows the system. */
 function chosen(): Theme | null {
-  const value = localStorage.getItem(KEY)
+  let value: string | null = null
+  try {
+    value = localStorage.getItem(KEY)
+  } catch {
+    // Storage is blocked; the theme follows the system.
+  }
   return value === 'light' || value === 'dark' ? value : null
 }
 
@@ -30,7 +35,11 @@ function show(theme: Theme): void {
 
 export function toggleTheme(): void {
   const next = useTheme.getState().theme === 'dark' ? 'light' : 'dark'
-  localStorage.setItem(KEY, next)
+  try {
+    localStorage.setItem(KEY, next)
+  } catch {
+    // Storage is blocked or full; the theme still changes, it is just not remembered.
+  }
   show(next)
 }
 

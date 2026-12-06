@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, expect, test, vi } from 'vitest'
@@ -117,6 +117,25 @@ test('only files named as images of the known kinds are taken', async () => {
   expect((await assets()).length).toBe(count)
 })
 
+test('an empty image is refused', async () => {
+  const count = (await assets()).length
+  expect((await upload('empty.png', new Uint8Array(0))).status).toBe(400)
+  expect((await assets()).length).toBe(count)
+})
+
+test('an image is not stored through a link that leaves the vault', async () => {
+  const elsewhere = path.join(scratch, 'elsewhere')
+  await mkdir(elsewhere)
+  await rm(path.join(root, 'assets'), { recursive: true, force: true })
+  await symlink(elsewhere, path.join(root, 'assets'))
+  try {
+    expect((await upload('escape.png', PNG)).status).toBe(403)
+    expect(await readdir(elsewhere)).toEqual([])
+  } finally {
+    await rm(path.join(root, 'assets'), { force: true })
+  }
+})
+
 test('an image that is too large is refused', async () => {
   const response = await upload('large.png', new Uint8Array(MAX_IMAGE_SIZE + 1))
   expect(response.status).toBe(413)
@@ -130,6 +149,8 @@ test('an image of the vault is served as the image its name says, and nothing el
   const png = await get('/api/image?path=pics/served.png')
   expect(png.status).toBe(200)
   expect(png.headers.get('content-type')).toBe('image/png')
+  expect(png.headers.get('content-security-policy')).toContain("default-src 'none'")
+  expect(png.headers.get('content-security-policy')).toContain('sandbox')
   expect(new Uint8Array(await png.arrayBuffer())).toEqual(PNG)
 
   expect((await get('/api/image?path=served.md')).status).toBe(415)
@@ -157,7 +178,7 @@ test('whatever is in an image, it is served as that image and sandboxed', async 
     const response = await get(`/api/image?path=pics/${file}`)
     expect(response.headers.get('content-type')).toBe(type)
     expect(response.headers.get('x-content-type-options')).toBe('nosniff')
-    expect(response.headers.get('content-security-policy')).toBe('sandbox')
+    expect(response.headers.get('content-security-policy')).toContain('sandbox')
   }
 })
 
@@ -186,7 +207,7 @@ test('both sides of a changed image can be shown, and only of a changed file', a
   await writeFile(path.join(root, 'pics/data.bin'), OTHER)
   await rename(path.join(root, 'pics/old name.png'), path.join(root, 'pics/new name.png'))
   git('add', '-A')
-  expect((await post('/api/git/refresh')).status).toBe(200)
+  expect((await post('/api/git/refresh', '{}')).status).toBe(200)
 
   const diff = await (await get('/api/git/diff?path=pics/chart.png')).json()
   expect(diff).toEqual({ before: null, after: null, binary: true, image: true })

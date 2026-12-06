@@ -69,6 +69,10 @@ export function parseStatus(output: string, prefix = ''): ParsedStatus {
         // Untracked files come one by one. A folder as such is a repository
         // of its own inside the vault, which is not for this one to commit.
         if (!record.endsWith('/')) add(record.slice(2), 'added')
+        break
+      default:
+        // `!` (ignored), or what a later git adds: not a change to show.
+        break
     }
   }
 
@@ -129,7 +133,7 @@ export function isSafeRemote(url: string): boolean {
 export function defaultMessage(files: GitFile[]): string {
   const [first] = files
   if (files.length !== 1 || !first) {
-    const notes = files.every((file) => file.path.endsWith('.md'))
+    const notes = files.every((file) => /\.md$/i.test(file.path))
     return `Update ${files.length} ${notes ? 'notes' : 'files'}`
   }
   const verbs = { modified: 'Update', added: 'Add', deleted: 'Delete', renamed: 'Rename', conflict: 'Merge' }

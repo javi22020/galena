@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -88,6 +88,13 @@ test('the audio goes inline, in base64, and nothing is stored by Google', async 
     input: [{ type: 'audio', mime_type: 'audio/webm', data: Buffer.from(audio).toString('base64') }],
     store: false,
   })
+})
+
+test('a Safari recording, which is MP4, is sent under the name the API has for it', async () => {
+  expect(gemini.mimeTypes.has('audio/mp4')).toBe(true)
+  fetchMock.mockResolvedValueOnce(json(COMPLETED))
+  await gemini.transcribe({ key: KEY, model: 'm', audio: new Uint8Array([1]), mimeType: 'audio/mp4' })
+  expect(JSON.parse(sent(0).init.body as string).input[0].mime_type).toBe('audio/m4a')
 })
 
 test('the text is that of the model output; an unfinished interaction is an error', () => {
@@ -242,7 +249,7 @@ test('only audio the provider takes is sent, to the model picked', async () => {
   fetchMock.mockResolvedValueOnce(json(MODELS))
   await transcription.update({ key: KEY })
   await transcription.update({ model: MODEL })
-  await expect(transcription.transcribe(new Uint8Array([1]), 'audio/mp4')).rejects.toMatchObject({ status: 415 })
+  await expect(transcription.transcribe(new Uint8Array([1]), 'audio/x-unknown')).rejects.toMatchObject({ status: 415 })
   await expect(transcription.transcribe(new Uint8Array(), 'audio/webm')).rejects.toMatchObject({ status: 400 })
 
   fetchMock.mockResolvedValueOnce(json(COMPLETED))
@@ -280,4 +287,123 @@ test('the API never sends the key back, and takes changes only from the app', as
     body: new Uint8Array([1, 2, 3]),
   })
   expect(await transcribed.json()).toEqual({ text: 'Hola, esto es una prueba.' })
+})
+
+test('an answer whose body cannot be read is a 502, and a harmless request is tried again', async () => {
+  vi.useFakeTimers()
+  try {
+    const broken = () => new Response('<html>oops</html>', { status: 200 })
+    fetchMock.mockResolvedValueOnce(broken()).mockResolvedValueOnce(json(MODELS))
+    const listed = gemini.listModels(KEY)
+    await vi.runAllTimersAsync()
+    expect(await listed).toHaveLength(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    fetchMock.mockReset()
+    fetchMock.mockImplementation(async () => broken())
+    const failed = gemini.listModels(KEY).catch((error: unknown) => error)
+    await vi.runAllTimersAsync()
+    expect(await failed).toMatchObject({ status: 502 })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+/** A 200 whose body never comes, and fails with the reason the request was aborted for. */
+function stalled(init: RequestInit): Response {
+  const body = new ReadableStream({
+    start(controller) {
+      init.signal!.addEventListener('abort', () => controller.error(init.signal!.reason))
+    },
+  })
+  return new Response(body, { status: 200 })
+}
+
+test('giving up while the answer is coming in is an abort, not an unreadable answer', async () => {
+  const caller = new AbortController()
+  fetchMock.mockImplementation(async (_url, init) => {
+    setTimeout(() => caller.abort(), 5)
+    return stalled(init!)
+  })
+  const result = gemini.transcribe({
+    key: KEY,
+    model: 'm',
+    audio: new Uint8Array([1]),
+    mimeType: 'audio/ogg',
+    signal: caller.signal,
+  })
+  await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+})
+
+test('a timeout while the answer is coming in is reported as one', async () => {
+  const timeout = new AbortController()
+  const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal)
+  try {
+    fetchMock.mockImplementation(async (_url, init) => {
+      setTimeout(() => timeout.abort(new DOMException('timed out', 'TimeoutError')), 5)
+      return stalled(init!)
+    })
+    const result = gemini.transcribe({ key: KEY, model: 'm', audio: new Uint8Array([1]), mimeType: 'audio/ogg' })
+    await expect(result).rejects.toMatchObject({ status: 502, message: 'Gemini took too long to answer' })
+  } finally {
+    spy.mockRestore()
+  }
+})
+
+test('a transcription whose answer cannot be read is not sent again', async () => {
+  fetchMock.mockResolvedValueOnce(new Response('{"status":', { status: 200 }))
+  const result = gemini.transcribe({ key: KEY, model: 'm', audio: new Uint8Array([1]), mimeType: 'audio/ogg' })
+  await expect(result).rejects.toMatchObject({ status: 502 })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test('a transcription that failed with a server error is not sent again', async () => {
+  vi.useFakeTimers()
+  try {
+    for (const status of [408, 500, 502, 503, 504]) {
+      fetchMock.mockReset()
+      fetchMock.mockResolvedValueOnce(json({ error: { message: 'x' } }, status)).mockResolvedValueOnce(json(COMPLETED))
+      const result = gemini.transcribe({ key: KEY, model: 'm', audio: new Uint8Array([1]), mimeType: 'audio/ogg' })
+      const caught = result.catch((error: unknown) => error)
+      await vi.runAllTimersAsync()
+      expect(await caught, String(status)).toBeInstanceOf(Error)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    }
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a service that never stops sending pages of models is read only so far', async () => {
+  fetchMock.mockImplementation(async () =>
+    json({ models: [{ name: 'models/a-transcribe', supportedGenerationMethods: GENERATE }], nextPageToken: 'more' }),
+  )
+  expect(await gemini.listModels(KEY)).toHaveLength(20)
+  expect(fetchMock).toHaveBeenCalledTimes(20)
+})
+
+test('changes made at the same time are all kept', async () => {
+  const transcription = new Transcription(path.join(scratch, 'concurrent.json'))
+  fetchMock.mockImplementation(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return json(MODELS)
+  })
+  await Promise.all([transcription.update({ key: KEY }), transcription.update({ model: MODEL })])
+  expect(await transcription.state()).toMatchObject({ configured: true, model: MODEL })
+})
+
+test('a damaged settings file is read as empty, so the app still loads, but is not written over', async () => {
+  const damaged = path.join(scratch, 'damaged.json')
+  await writeFile(damaged, '{ not json')
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    const transcription = new Transcription(damaged)
+    expect(await transcription.state()).toMatchObject({ configured: false, model: null })
+    expect(error).toHaveBeenCalled()
+    await expect(transcription.update({ model: MODEL })).rejects.toThrow(`Could not read ${damaged}`)
+    expect(await readFile(damaged, 'utf8')).toBe('{ not json')
+  } finally {
+    error.mockRestore()
+  }
 })

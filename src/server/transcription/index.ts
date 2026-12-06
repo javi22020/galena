@@ -8,7 +8,8 @@
 
 import path from 'node:path'
 import type { TranscriptionModel, TranscriptionState } from '../../shared/types'
-import { configDir, HttpError, readJson, writeJson } from '../util'
+import { serial } from '../../shared/serial'
+import { configDir, HttpError, readJson, readJsonOr, writeJson } from '../util'
 import { gemini } from './gemini'
 import type { TranscriptionProvider } from './provider'
 
@@ -29,6 +30,9 @@ function text(value: unknown): string | undefined {
 }
 
 export class Transcription {
+  /** Changes one at a time: each reads the file, waits for the provider, and writes it back. */
+  private queue = serial()
+
   constructor(private readonly file = path.join(configDir, 'transcription.json')) {}
 
   async state(): Promise<TranscriptionState> {
@@ -46,8 +50,12 @@ export class Transcription {
    * Sets the key (null removes it) or the model (null or empty unsets it).
    * A new key is checked with the provider first, so a wrong one is never stored.
    */
-  async update(change: { key?: string | null; model?: string | null }): Promise<TranscriptionState> {
-    const { stored, provider, saved } = await this.load()
+  update(change: { key?: string | null; model?: string | null }): Promise<TranscriptionState> {
+    return this.queue(() => this.apply(change))
+  }
+
+  private async apply(change: { key?: string | null; model?: string | null }): Promise<TranscriptionState> {
+    const { stored, provider, saved } = await this.load(readJson)
     const next = { ...saved }
     if (change.key === null) next.key = undefined
     else if (change.key !== undefined) {
@@ -83,8 +91,10 @@ export class Transcription {
     return provider.transcribe({ key: saved.key, model: saved.model, audio, mimeType, signal })
   }
 
-  private async load() {
-    const stored = await readJson<Stored>(this.file, {})
+  /** A damaged file reads as empty, so the app still loads, but is never written over. */
+  private async load(read = readJsonOr) {
+    const value = await read<unknown>(this.file, {})
+    const stored: Stored = value && typeof value === 'object' ? value : {}
     const provider = providers.find((p) => p.id === stored.provider) ?? providers[0]!
     const raw = stored.providers?.[provider.id]
     const saved = { key: text(raw?.key), model: text(raw?.model) }

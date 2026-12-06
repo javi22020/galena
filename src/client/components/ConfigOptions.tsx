@@ -1,6 +1,6 @@
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
 import { Check, ChevronDown, SlidersHorizontal } from 'lucide-react'
-import { Fragment, useState, type KeyboardEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -93,6 +93,7 @@ export function ModelPicker({ session, option }: { session: SessionMeta; option:
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
+  const active = useRef<HTMLDivElement>(null)
 
   const all = pickerOptions(option)
   const wanted = query.trim().toLowerCase()
@@ -110,7 +111,11 @@ export function ModelPicker({ session, option }: { session: SessionMeta; option:
     toggle(false)
     change(session, option, value)
   }
+  // Keep the highlighted choice in view as it moves with the arrow keys.
+  useEffect(() => active.current?.scrollIntoView({ block: 'nearest' }), [index, query])
+
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.nativeEvent.isComposing) return
     const move = { ArrowDown: 1, ArrowUp: -1 }[event.key]
     if (move && found.length) {
       event.preventDefault()
@@ -154,7 +159,7 @@ export function ModelPicker({ session, option }: { session: SessionMeta; option:
                   'flex cursor-default items-start gap-2 rounded-xl px-2 py-1.5',
                   position === index && 'bg-accent text-accent-foreground',
                 )}
-                ref={position === index ? (element) => element?.scrollIntoView({ block: 'nearest' }) : undefined}
+                ref={position === index ? active : undefined}
                 onMouseEnter={() => setIndex(position)}
                 onClick={() => pick(choice.value)}
               >

@@ -19,6 +19,8 @@ const MAX_WAIT_MS = 20_000
 const LIST_TIMEOUT_MS = 15_000
 /** Per try; a long recording can take a while to transcribe. */
 const TRANSCRIBE_TIMEOUT_MS = 5 * 60_000
+/** Pages of models read at most: at 1000 a page, far more than Google has ever offered. */
+const MAX_PAGES = 20
 
 /** The audio content types of the Interactions API. */
 const MIME_TYPES = new Set([
@@ -35,6 +37,8 @@ const MIME_TYPES = new Set([
   'audio/alaw',
   'audio/mulaw',
   'audio/webm',
+  // What Safari records; sent as `audio/m4a`, the name the API has for it.
+  'audio/mp4',
 ])
 
 interface ModelList {
@@ -56,7 +60,7 @@ export const gemini: TranscriptionProvider = {
   async listModels(key, signal) {
     const models: TranscriptionModel[] = []
     let pageToken = ''
-    do {
+    for (let pages = 0; pages < MAX_PAGES; pages++) {
       const query = new URLSearchParams({ pageSize: '1000', ...(pageToken && { pageToken }) })
       const page = await call<ModelList>(key, `models?${query}`, undefined, { timeoutMs: LIST_TIMEOUT_MS, signal })
       for (const model of page.models ?? []) {
@@ -68,7 +72,8 @@ export const gemini: TranscriptionProvider = {
         if (id.includes('transcribe') && request) models.push({ id, name: model.displayName || id })
       }
       pageToken = page.nextPageToken ?? ''
-    } while (pageToken)
+      if (!pageToken) break
+    }
     return models.sort((a, b) => a.name.localeCompare(b.name))
   },
 
@@ -77,7 +82,7 @@ export const gemini: TranscriptionProvider = {
     const data = Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength).toString('base64')
     const body = {
       model,
-      input: [{ type: 'audio', mime_type: mimeType, data }],
+      input: [{ type: 'audio', mime_type: mimeType === 'audio/mp4' ? 'audio/m4a' : mimeType, data }],
       // Nothing is kept on Google's side for later retrieval.
       store: false,
     }
@@ -152,7 +157,14 @@ async function call<T>(
   { timeoutMs, signal, idempotent = true }: CallOptions,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
-    const signals = [AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]
+    const timeout = AbortSignal.timeout(timeoutMs)
+    const signals = [timeout, ...(signal ? [signal] : [])]
+    /** Waits and says to try again, if this request may be tried again; otherwise the error is thrown. */
+    const retry = async (allowed: boolean, wait = backoff(attempt)) => {
+      if (attempt >= ATTEMPTS || !allowed || wait > MAX_WAIT_MS) return false
+      await sleep(wait, undefined, { signal })
+      return true
+    }
     let response: Response
     try {
       response = await fetch(`${API}/${path}`, {
@@ -163,21 +175,31 @@ async function call<T>(
       })
     } catch (error) {
       if (signal?.aborted) throw error
-      if (attempt < ATTEMPTS && (idempotent || neverSent(error))) {
-        await sleep(backoff(attempt), undefined, { signal })
-        continue
-      }
+      if (await retry(idempotent || neverSent(error))) continue
       const timedOut = error instanceof Error && error.name === 'TimeoutError'
       throw new HttpError(502, timedOut ? 'Gemini took too long to answer' : 'Could not reach Gemini')
     }
-    if (response.ok) return (await response.json()) as T
+    if (response.ok) {
+      try {
+        return (await response.json()) as T
+      } catch (error) {
+        // The caller gave up while the answer was coming in: not a bad answer.
+        if (signal?.aborted) throw error
+        // The answer was cut short or is not JSON. A request that may be sent
+        // again is; one that was done is not, it would be paid for twice.
+        if (await retry(idempotent)) continue
+        throw new HttpError(
+          502,
+          timeout.aborted ? 'Gemini took too long to answer' : 'Gemini sent an answer that could not be read',
+        )
+      }
+    }
 
     const error = await apiError(response)
-    const wait = retryAfter(response) ?? backoff(attempt)
-    if (attempt < ATTEMPTS && retryable(response.status) && wait <= MAX_WAIT_MS) {
-      await sleep(wait, undefined, { signal })
-      continue
-    }
+    // Only a 429 is a promise that nothing was done; the other statuses may
+    // come after the work was.
+    const safe = idempotent || response.status === 429
+    if (await retry(safe && retryable(response.status), retryAfter(response) ?? backoff(attempt))) continue
     throw httpError(response.status, error)
   }
 }

@@ -23,9 +23,11 @@ function GitDiffBody() {
   const file = useStore((s) => s.git?.files.find((candidate) => candidate.path === s.gitFile))
   const merging = useStore((s) => s.git?.state === 'merging')
   const fsTick = useStore((s) => s.fsTick)
-  const [diff, setDiff] = useState<FileDiff | null>(null)
+  const [loaded, setLoaded] = useState<{ path: string; diff: FileDiff } | null>(null)
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const path = file?.path
+  // The diff of another file is not shown while this one loads; a refresh of the same file keeps its diff.
+  const diff = loaded && loaded.path === path ? loaded.diff : null
   const status = file?.status
   const entries = useStore((s) => s.entries)
 
@@ -38,7 +40,7 @@ function GitDiffBody() {
     if (!path) return
     let stale = false
     api.gitDiff(path).then(
-      (loaded) => stale || setDiff(loaded),
+      (next) => stale || setLoaded({ path, diff: next }),
       (error) => stale || showError(error),
     )
     return () => void (stale = true)

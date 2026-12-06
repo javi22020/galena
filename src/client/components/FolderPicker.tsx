@@ -50,20 +50,24 @@ function FolderPickerBody(props: FolderPickerProps) {
   const fromList = useRef(false)
 
   /** Shows a folder; without a path, the home folder. A failure keeps the current one. */
-  const go = async (path?: string) => {
+  const go = (path?: string) => {
     const request = ++latest.current
-    try {
-      const next = await api.folders(path)
-      if (request !== latest.current) return // a later move has overtaken this one
-      setListing(next)
-      setDraft(next.path)
-      setError('')
-    } catch (cause) {
-      if (request === latest.current) setError(cause instanceof Error ? cause.message : String(cause))
-    }
+    return api.folders(path).then(
+      (next) => {
+        if (request !== latest.current) return // a later move has overtaken this one
+        setListing(next)
+        setDraft(next.path)
+        setError('')
+      },
+      (cause) => {
+        if (request === latest.current) setError(cause instanceof Error ? cause.message : String(cause))
+      },
+    )
   }
 
-  useEffect(() => void go(), [])
+  useEffect(() => {
+    void go()
+  }, [])
 
   // Entering a folder removes the row that had focus; move on to the new rows,
   // or to the button when there is nowhere further to go.
@@ -189,7 +193,7 @@ function FolderPickerBody(props: FolderPickerProps) {
           </Button>
         </div>
       ) : (
-        <form onSubmit={onCreate} className="flex shrink-0 items-center gap-3 border-t bg-sidebar px-4 py-3">
+        <form onSubmit={(event) => void onCreate(event)} className="flex shrink-0 items-center gap-3 border-t bg-sidebar px-4 py-3">
           <Input
             ref={last}
             aria-label="Name of the new vault"

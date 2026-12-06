@@ -33,13 +33,15 @@ import { ThemeToggle } from './ThemeToggle'
 export function Workspace() {
   const fontSize = useStore((s) => s.settings.editor.fontSize)
   const fonts = useStore((s) => s.settings.editor.fonts)
-  const layout = useStore((s) => s.layout)
+  // Not the whole layout: the widths change on every pointer move of a Resizer, and only the panels use them.
+  const showLeft = useStore((s) => s.layout.showLeft)
+  const showRight = useStore((s) => s.layout.showRight)
   const drawer = useStore((s) => s.drawer)
   const explorerOverlay = useMediaQuery(EXPLORER_OVERLAY)
   const agentOverlay = useMediaQuery(AGENT_OVERLAY)
 
-  const explorerOpen = explorerOverlay ? drawer === 'explorer' : layout.showLeft
-  const agentShown = agentOverlay ? drawer === 'agent' : layout.showRight
+  const explorerOpen = explorerOverlay ? drawer === 'explorer' : showLeft
+  const agentShown = agentOverlay ? drawer === 'agent' : showRight
 
   useShortcut('palette', () => setModal('palette'))
   useShortcut('save', () => void editorHooks.flush())
@@ -63,7 +65,6 @@ export function Workspace() {
         open={explorerOpen}
         overlay={explorerOverlay}
         covered={drawer === 'agent'}
-        width={layout.left}
         onResize={(dx) => resizePanel('left', dx)}
       >
         <Sidebar />
@@ -102,7 +103,6 @@ export function Workspace() {
         open={agentShown}
         overlay={agentOverlay}
         covered={drawer === 'explorer'}
-        width={layout.right}
         onResize={(dx) => resizePanel('right', -dx)}
       >
         <AgentPanel />
@@ -155,7 +155,6 @@ interface SidePanelProps {
   overlay: boolean
   /** The other panel is open over this one, which is out of reach meanwhile. */
   covered: boolean
-  width: number
   /** Called with the pixels the edge facing the editor was dragged by. */
   onResize: (dx: number) => void
   children: ReactNode
@@ -166,7 +165,8 @@ interface SidePanelProps {
  * the same element, so its content stays mounted and keeps its state, also
  * while it is shut and when the window crosses from one layout to the other.
  */
-function SidePanel({ side, open, overlay, covered, width, onResize, children }: SidePanelProps) {
+function SidePanel({ side, open, overlay, covered, onResize, children }: SidePanelProps) {
+  const width = useStore((s) => s.layout[side])
   const panel = useRef<HTMLElement>(null)
   /** What had the focus before the panel opened over the editor, to give it back. */
   const opener = useRef<HTMLElement | null>(null)
@@ -229,6 +229,10 @@ function SidePanel({ side, open, overlay, covered, width, onResize, children }: 
       <motion.aside
         ref={panel}
         tabIndex={-1}
+        // Laid over the editor it is a dialog: the rest of the page is inert meanwhile.
+        role={overlay && open ? 'dialog' : undefined}
+        aria-modal={overlay && open ? true : undefined}
+        aria-label={side === 'left' ? 'Explorer' : 'Agent panel'}
         className={cn(
           'shrink-0 overflow-hidden bg-sidebar outline-none',
           overlay && 'fixed inset-y-0 z-40',

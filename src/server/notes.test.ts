@@ -51,6 +51,8 @@ test('tags are read from the front matter, however the list is written', async (
   ])
   // A note saved on Windows.
   expect(await tagsOf('---\r\ntags:\r\n  - alpha\r\n  - beta\r\n---\r\n')).toStrictEqual(['alpha', 'beta'])
+  // One that starts with a byte order mark, as some Windows editors write.
+  expect(await tagsOf('\uFEFF---\ntags: [alpha]\n---\n')).toStrictEqual(['alpha'])
 })
 
 test('a tag given twice counts once, and `tags:` outside the front matter is text', async () => {
@@ -169,4 +171,82 @@ test('searching text finds each line that has it, whatever its case', async () =
   // The limit counts lines, not notes.
   expect(index.searchText('beta', 1)).toStrictEqual([{ path: 'a.md', line: 2, text: 'the BETA line' }])
   expect(index.searchText('  ')).toStrictEqual([])
+})
+
+test('an escaped pipe in a table does not leave a backslash in the link target', async () => {
+  const index = await indexOf({
+    'Target.md': '',
+    'a.md': '| col |\n| --- |\n| [[Target\\|alias]] |',
+  })
+  expect(index.graph().links).toStrictEqual([{ source: 'a.md', target: 'Target.md' }])
+  expect(index.backlinks('Target.md')).toStrictEqual([{ path: 'a.md', line: 3, text: '| [[Target\\|alias]] |' }])
+})
+
+test('the front matter is not scanned for tags or links, but its tags are still read', async () => {
+  const text = lines('---', 'title: "# #draft [[Target]]"', 'tags: [alpha]', '---', 'Body #beta')
+  const index = await indexOf({ 'a.md': text, 'Target.md': '' })
+  expect(index.graph().nodes[0]!.tags.sort()).toStrictEqual(['alpha', 'beta'])
+  expect(index.graph().links).toStrictEqual([])
+  expect(index.backlinks('Target.md')).toStrictEqual([])
+})
+
+test('a link or tag in an inline code span is ignored', async () => {
+  const index = await indexOf({
+    'a.md': 'Write `[[Target]]` or ``a ` [[Target]]`` or `#nope`, and #yes is real',
+    'b.md': 'A real [[Target]] and a `[[Other]]`',
+    'Target.md': '',
+    'Other.md': '',
+  })
+  expect(index.graph().nodes[0]!.tags).toStrictEqual(['yes'])
+  expect(index.graph().links).toStrictEqual([{ source: 'b.md', target: 'Target.md' }])
+  expect(index.backlinks('Target.md').map((match) => match.path)).toStrictEqual(['b.md'])
+  expect(index.backlinks('Other.md')).toStrictEqual([])
+})
+
+test('a fence closes only on a fence of the same character, at least as long, with nothing after it', async () => {
+  const longer = lines('````md', '```', '#inner [[Target]]', '```', '````', '#after')
+  expect(await tagsOf(longer)).toStrictEqual(['after'])
+  const trailing = lines('```', '#inside', '``` not a close', '#still inside', '```', '#after')
+  expect(await tagsOf(trailing)).toStrictEqual(['after'])
+  const mixed = lines('```', '#inside', '~~~', '#still inside', '```', '#after')
+  expect(await tagsOf(mixed)).toStrictEqual(['after'])
+  const short = lines('~~~~', '~~~', '#inside', '~~~~~', '#after')
+  expect(await tagsOf(short)).toStrictEqual(['after'])
+})
+
+test('fences are recognised in notes with Windows line endings, with or without an info string', async () => {
+  const crlf = (...rows: string[]) => rows.join('\r\n')
+  expect(await tagsOf(crlf('#before', '```', '#inside', '```', '#after'))).toStrictEqual(['after', 'before'])
+  expect(await tagsOf(crlf('#before', '```ts', '#inside [[Target]]', '```', '#after'))).toStrictEqual(['after', 'before'])
+  expect(await tagsOf(crlf('~~~ md', '#inside', '~~~', '#after'))).toStrictEqual(['after'])
+})
+
+test('an unclosed fence runs to the end of the note', async () => {
+  expect(await tagsOf(lines('#before', '```', '#inside', '#more'))).toStrictEqual(['before'])
+})
+
+test('building the index reads notes concurrently, but not all at once, and keeps the listing order', async () => {
+  const paths = Array.from({ length: 40 }, (_, i) => `n${i}.md`)
+  let active = 0
+  let peak = 0
+  const vault = {
+    list: async (): Promise<Entry[]> => paths.map((path) => ({ path, type: 'file' })),
+    readIfExists: async (path: string) => {
+      peak = Math.max(peak, ++active)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      active--
+      return `#${path.slice(0, -3)}`
+    },
+  }
+  const index = new NoteIndex(vault)
+  await index.build()
+  expect(index.graph().nodes.map((node) => node.path)).toStrictEqual(paths)
+  expect(peak).toBeGreaterThan(1)
+  expect(peak).toBeLessThan(paths.length)
+})
+
+test('a link written with composed letters finds a note named with decomposed ones', async () => {
+  const decomposed = 'Café.md'
+  const index = await indexOf({ 'a.md': '[[Café]]', [decomposed]: '' })
+  expect(index.graph().links).toStrictEqual([{ source: 'a.md', target: decomposed }])
 })

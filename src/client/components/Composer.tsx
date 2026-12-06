@@ -11,6 +11,7 @@ import { hasMention, mentionLabel, pruneMentions, rankMentions, removeMention } 
 import type { Entry, SessionMeta } from '../../shared/types'
 import { api } from '../api'
 import { attach, composerHooks, editorHooks, setAttached, showError, startChat, useStore, type AttachedRef } from '../store'
+import { unsentText } from '../store-logic'
 import { ConfigOptions } from './ConfigOptions'
 import { ComposerDictation, ComposerMic, useDictationHere } from './Dictation'
 import { ContextChip } from './Transcript'
@@ -24,7 +25,7 @@ const MENTION = /(?:^|\s)@([^\s@]*)$/
  * with each message as a path, unless the user leaves it out.
  */
 export function Composer({ session }: { session: SessionMeta | undefined }) {
-  const disabled = !session
+  const disabled = !session || session.unresumable === true
   const entries = useStore((s) => s.entries)
   const attached = useStore((s) => s.attached)
   const focusTick = useStore((s) => s.composerFocus)
@@ -107,23 +108,30 @@ export function Composer({ session }: { session: SessionMeta | undefined }) {
 
   /** Detaches a note, taking its mentions out of the text too. */
   const detach = (ref: AttachedRef) => {
+    // Longer labels written in the text, such as `@Plan B`, keep their mentions.
+    const labels = attached.flatMap((other) => (other.mention === undefined ? [] : [other.mention]))
     let rest = text
-    while (ref.mention !== undefined && hasMention(rest, ref.mention)) rest = removeMention(rest, ref.mention)
+    while (ref.mention !== undefined && hasMention(rest, ref.mention, labels)) {
+      rest = removeMention(rest, ref.mention, labels)
+    }
     setText(rest)
     setAttached(attached.filter((other) => other !== ref))
   }
 
   const send = async () => {
     const prompt = text.trim()
-    if (!prompt || sending || running || !session) return
+    if (!prompt || sending || running || dictating || !session) return
     setSending(true)
+    const sent = text
+    const sentRefs = attached
     try {
       // So the agent finds on disk what the user sees.
       await editorHooks.flush()
-      const context = attached.map(({ mention: _, ...ref }) => ref)
+      const context = sentRefs.map(({ mention: _, ...ref }) => ref)
       await api.prompt(session.id, prompt, context, activeNote)
-      setText('')
-      setAttached([])
+      // Whatever was typed or attached while sending stays for the next message.
+      setText((current) => unsentText(current, sent))
+      setAttached(useStore.getState().attached.filter((ref) => !sentRefs.includes(ref)))
       setHidden(null)
     } catch (error) {
       showError(error) // the message stays in the box to be sent again
@@ -196,8 +204,8 @@ export function Composer({ session }: { session: SessionMeta | undefined }) {
       <InputGroup className="rounded-xl bg-background shadow-xs">
         {attached.length > 0 && (
           <InputGroupAddon align="block-start" className="flex-wrap gap-1">
-            {attached.map((ref, index) => (
-              <ContextChip key={index} context={ref}>
+            {attached.map((ref) => (
+              <ContextChip key={`${ref.path}\0${ref.selection ?? ''}\0${ref.lines?.from ?? ''}`} context={ref}>
                 <AttachmentAction aria-label={`Remove ${noteName(ref.path)}`} onClick={() => detach(ref)}>
                   <X />
                 </AttachmentAction>
@@ -253,7 +261,7 @@ export function Composer({ session }: { session: SessionMeta | undefined }) {
               aria-label="Stop"
               variant="outline"
               size="icon-sm"
-              onClick={() => api.cancel(session.id).catch(showError)}
+              onClick={() => void api.cancel(session.id).catch(showError)}
             >
               <Square className="size-3 fill-current" />
             </InputGroupButton>

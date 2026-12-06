@@ -1,4 +1,4 @@
-import type { Transition, Variants } from 'motion/react'
+import { stagger as staggerDelay, type Transition, type Variants } from 'motion/react'
 
 /** The curve shared by everything that moves; see also `--ease-out-expo` in styles.css. */
 export const outExpo = [0.16, 1, 0.3, 1] as const
@@ -24,7 +24,7 @@ export const enter: Variants = {
 export const enterProps = { variants: enter, initial: 'hidden', animate: 'show' } as const
 
 export function stagger(step = 0.035, delay = 0): Variants {
-  return { show: { transition: { staggerChildren: step, delayChildren: delay } } }
+  return { show: { transition: { delayChildren: staggerDelay(step, { startDelay: delay }) } } }
 }
 
 /**
@@ -34,7 +34,7 @@ export function stagger(step = 0.035, delay = 0): Variants {
 export const collapse = {
   variants: {
     hidden: { height: 0, opacity: 0, transition: quick },
-    show: { height: 'auto', opacity: 1, transition: { ...quick, staggerChildren: 0.035 } },
+    show: { height: 'auto', opacity: 1, transition: { ...quick, delayChildren: staggerDelay(0.035) } },
   },
   initial: 'hidden',
   animate: 'show',

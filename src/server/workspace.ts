@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { watch, type FSWatcher } from 'chokidar'
 import { codeFonts, textFonts } from '../shared/fonts'
+import { serial } from '../shared/serial'
 import { defaultSettings, type ServerEvent, type Settings } from '../shared/types'
 import { Git } from './git'
 import { imageType } from './images'
@@ -19,6 +20,7 @@ export class Workspace {
   readonly git: Git
   settings = defaultSettings
   private watcher?: FSWatcher
+  private closed = false
   private settingsFile: string
 
   private constructor(
@@ -33,6 +35,8 @@ export class Workspace {
 
   static async open(dir: string, broadcast: Broadcast): Promise<Workspace> {
     const workspace = new Workspace(await Vault.open(dir), broadcast)
+    // Settings that cannot be read stop the vault from opening, rather than
+    // being reset and overwritten.
     workspace.settings = normalize(await readJson(workspace.settingsFile, {}))
     await Promise.all([workspace.index.build(), workspace.sessions.load()])
     // Where agent writes used to wait for review, with the notes as they were before.
@@ -45,6 +49,7 @@ export class Workspace {
   }
 
   async close(): Promise<void> {
+    this.closed = true
     await Promise.all([this.watcher?.close(), this.sessions.close(), this.git.close()])
   }
 
@@ -70,25 +75,28 @@ export class Workspace {
       return parts.some((s, i) => s.startsWith('.') && !(s === '.gitignore' && i === parts.length - 1))
     }
     // Events are handled one at a time so the index never applies them out of order.
-    let queue = Promise.resolve()
+    const queue = serial()
 
     this.watcher = watch(root, { ignored: hidden, ignoreInitial: true, followSymlinks: false })
     this.watcher.on('all', (event, abs) => {
       if (event === 'all' || event === 'ready' || event === 'raw' || event === 'error') return
       this.git.schedule()
-      if (path.basename(abs) === '.gitignore') return // a hidden path, which the vault refuses
-      const rel = this.vault.relative(abs)
+      let rel: string
+      try {
+        rel = this.vault.relative(abs)
+      } catch {
+        return // the vault folder itself, a hidden path, or a name Windows reserves
+      }
       const isDir = event === 'addDir' || event === 'unlinkDir'
-      const isNote = !isDir && rel.endsWith('.md')
+      const isNote = !isDir && /\.md$/i.test(rel)
       // Images are not indexed, but the explorer lists them.
       if (!isDir && !isNote && !imageType(rel)) return
-      queue = queue
-        .then(async () => {
-          if (event === 'unlink') this.index.remove(rel)
-          else if (isNote) await this.index.update(rel)
-          this.broadcast({ type: 'fs', event, path: rel })
-        })
-        .catch((error) => console.error(`Could not index ${rel}:`, error))
+      void queue(async () => {
+        if (this.closed) return
+        if (event === 'unlink') this.index.remove(rel)
+        else if (isNote) await this.index.update(rel)
+        this.broadcast({ type: 'fs', event, path: rel })
+      }).catch((error) => console.error(`Could not index ${rel}:`, error))
     })
     this.watcher.on('error', (error) => console.error('File watcher error:', error))
   }

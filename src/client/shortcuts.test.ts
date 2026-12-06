@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from 'vitest'
 import {
   ariaShortcut,
+  handlerFor,
   keysFromEvent,
   keysLabel,
   keysOf,
   matches,
+  registerShortcut,
   sameKeys,
   shortcutLabel,
   shortcutProblem,
@@ -108,4 +110,39 @@ test('keys that would get in the way are turned down, with why', () => {
   expect(shortcutProblem('palette', palette, undefined, false)).toBeNull()
   useShortcutOverrides.setState({ palette: null }, true)
   expect(shortcutProblem('dictate', { mod: true, key: 'k' }, undefined, false)).toBeNull()
+})
+
+test('arrows are named for aria-keyshortcuts by their key, not their symbol', () => {
+  useShortcutOverrides.setState({ palette: { mod: true, key: 'ArrowUp' } }, true)
+  expect(ariaShortcut('palette', false)).toBe('Control+ArrowUp')
+  expect(ariaShortcut('palette', true)).toBe('Meta+ArrowUp')
+  expect(shortcutLabel('palette', true)).toBe('⌘↑')
+})
+
+test('when one of two handlers of a shortcut is removed, the other one stays', () => {
+  const event = press(' ', 'Space', { ctrlKey: true, shiftKey: true })
+  const calls: string[] = []
+  const removeOlder = registerShortcut('dictate', () => void calls.push('older'))
+  const removeNewer = registerShortcut('dictate', () => void calls.push('newer'))
+  handlerFor(event)?.()
+  removeNewer()
+  handlerFor(event)?.()
+  removeNewer()
+  handlerFor(event)?.()
+  removeOlder()
+  expect(handlerFor(event)).toBeUndefined()
+  expect(calls).toEqual(['newer', 'older', 'older'])
+})
+
+test('undoing a registration removes only that one when the same function is registered twice', () => {
+  const event = press(' ', 'Space', { ctrlKey: true, shiftKey: true })
+  const calls: string[] = []
+  const handler = () => void calls.push('run')
+  const removeFirst = registerShortcut('dictate', handler)
+  const removeSecond = registerShortcut('dictate', handler)
+  removeFirst()
+  handlerFor(event)?.()
+  expect(calls).toEqual(['run'])
+  removeSecond()
+  expect(handlerFor(event)).toBeUndefined()
 })

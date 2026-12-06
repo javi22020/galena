@@ -10,10 +10,15 @@ const serverEntry = 'src/server/dev.ts'
 const apiWebSocket: Plugin = {
   name: 'galena:api-websocket',
   configureServer(vite) {
-    vite.httpServer?.on('upgrade', async (req, socket, head) => {
+    vite.httpServer?.on('upgrade', (req, socket, head) => {
       if (!req.url?.startsWith('/api/')) return // Vite's HMR socket
-      const { upgradeServer } = await vite.ssrLoadModule(serverEntry)
-      upgradeServer.emit('upgrade', req, socket, head)
+      vite
+        .ssrLoadModule(serverEntry)
+        .then(({ upgradeServer }) => upgradeServer.emit('upgrade', req, socket, head))
+        .catch((error: unknown) => {
+          console.error('Could not handle the API upgrade:', error)
+          socket.destroy()
+        })
     })
   },
 }

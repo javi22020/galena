@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, expect, test } from 'vitest'
+import { afterAll, expect, test, vi } from 'vitest'
 import { parseOverrides, Shortcuts } from './shortcuts'
 
 const scratch = await mkdtemp(path.join(tmpdir(), 'galena-shortcuts-'))
@@ -41,4 +41,22 @@ test('a broken file counts as no changes', async () => {
   const file = path.join(scratch, 'broken.json')
   await writeFile(file, JSON.stringify({ palette: { key: 42 } }))
   expect(await new Shortcuts(file).get()).toEqual({})
+})
+
+test('one entry that is not a shortcut leaves the valid ones', async () => {
+  const file = path.join(scratch, 'mixed.json')
+  await writeFile(file, JSON.stringify({ palette: { key: 42 }, save: null, dictate: { mod: true, key: 'd' } }))
+  expect(await new Shortcuts(file).get()).toEqual({ save: null, dictate: { mod: true, key: 'd' } })
+})
+
+test('a file that cannot be parsed counts as no changes, and is logged', async () => {
+  const file = path.join(scratch, 'garbled.json')
+  await writeFile(file, '{ nope')
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    expect(await new Shortcuts(file).get()).toEqual({})
+    expect(error).toHaveBeenCalled()
+  } finally {
+    error.mockRestore()
+  }
 })
