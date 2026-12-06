@@ -145,7 +145,7 @@ test('defaultMessage names a single note and counts several', () => {
   expect(
     defaultMessage([
       { path: 'a.md', status: 'modified' },
-      { path: 'b.md', status: 'added' },
+      { path: 'B.MD', status: 'added' },
     ]),
   ).toBe('Update 2 notes')
   expect(

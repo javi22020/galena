@@ -133,7 +133,7 @@ export function isSafeRemote(url: string): boolean {
 export function defaultMessage(files: GitFile[]): string {
   const [first] = files
   if (files.length !== 1 || !first) {
-    const notes = files.every((file) => file.path.endsWith('.md'))
+    const notes = files.every((file) => /\.md$/i.test(file.path))
     return `Update ${files.length} ${notes ? 'notes' : 'files'}`
   }
   const verbs = { modified: 'Update', added: 'Add', deleted: 'Delete', renamed: 'Rename', conflict: 'Merge' }
