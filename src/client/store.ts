@@ -533,8 +533,9 @@ export async function selectChat(id: string): Promise<void> {
   set({ chatId: id, chat: null })
   try {
     const detail = await api.session(id)
-    // Choosing A, then B, then A again must not let the first answer in.
-    if (!chatLoads.isCurrent(load)) return
+    // Choosing A, then B, then A again must not let the first answer in,
+    // and neither must a chat that was left without choosing another.
+    if (!chatLoads.isCurrent(load) || get().chatId !== id) return
     set({ chat: detail })
     buffered.splice(0).forEach(onChatMessage)
   } catch (error) {
