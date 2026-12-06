@@ -30,8 +30,9 @@ function applyUpdate(items: ChatItem[], update: Update): ChatItem[] {
       return appendText(items, 'thought', update.content, update.messageId)
     case 'tool_call':
     case 'tool_call_update': {
-      // Updates only carry the fields that changed. Ids may be reused by a later turn, so only this one is searched.
-      const turn = items.findLastIndex((i) => i.type === 'user') + 1
+      // Updates only carry the fields that changed, and may come late, for a call of an earlier turn.
+      // A new call may reuse the id of one of an earlier turn, so it only replaces one of this turn.
+      const turn = update.sessionUpdate === 'tool_call' ? items.findLastIndex((i) => i.type === 'user') + 1 : 0
       const index = items.findLastIndex((i, at) => at >= turn && i.type === 'tool' && i.id === update.toolCallId)
       const prev = items[index]?.type === 'tool' ? items[index] : undefined
       const next: ChatItem = {

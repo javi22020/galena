@@ -129,6 +129,16 @@ test('a tool call id reused in a later turn starts a new call and leaves the ear
   ])
 })
 
+test('an update that comes once the next turn has begun still reaches its tool call', () => {
+  const { items } = fold(
+    user('one'),
+    update({ sessionUpdate: 'tool_call', toolCallId: '1', title: 'Read a.md' }),
+    user('two'),
+    update({ sessionUpdate: 'tool_call_update', toolCallId: '1', status: 'completed' }),
+  )
+  expect(items).toMatchObject([{ type: 'user' }, { type: 'tool', title: 'Read a.md', status: 'completed' }, { type: 'user' }])
+})
+
 const saysAs = (messageId: string | null, text: string) =>
   update({ sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } })
 
