@@ -69,20 +69,25 @@ async function commit(dir: string, files: Record<string, string> = { 'a.md': 'on
   sh(dir, 'commit', '-q', '-m', 'first')
 }
 
-test('finishing a merge does not commit what is staged outside the vault', async () => {
+test.each([
+  ['a merge', '-b', []],
+  ['a merge of histories with nothing in common', '--orphan', ['--allow-unrelated-histories']],
+])('finishing %s does not commit what is staged outside the vault', async (_, branch, allow) => {
   const top = await repo()
   const vault = path.join(top, 'notes')
   await mkdir(vault)
-  await commit(top, { 'notes/a.md': 'base\n', 'outside.txt': 'one\n' })
-  sh(top, 'checkout', '-q', '-b', 'other')
+  await commit(top, { 'notes/a.md': 'base\n' })
+  sh(top, 'checkout', '-q', branch, 'other')
   await writeFile(path.join(vault, 'a.md'), 'theirs\n')
   await writeFile(path.join(top, 'incoming.txt'), 'from the other branch\n')
   sh(top, 'add', '.')
   sh(top, 'commit', '-q', '-m', 'theirs')
   sh(top, 'checkout', '-q', 'main')
   await writeFile(path.join(vault, 'a.md'), 'ours\n')
-  sh(top, 'commit', '-q', '-am', 'ours')
-  expect(() => sh(top, 'merge', '-q', 'other')).toThrow(/merge/)
+  await writeFile(path.join(top, 'outside.txt'), 'one\n')
+  sh(top, 'add', '.')
+  sh(top, 'commit', '-q', '-m', 'ours')
+  expect(() => sh(top, 'merge', '-q', ...allow, 'other')).toThrow(/merge/)
 
   // Staged by the user, in the middle of the merge, outside the vault.
   await writeFile(path.join(top, 'outside.txt'), 'two\n')
@@ -100,32 +105,6 @@ test('finishing a merge does not commit what is staged outside the vault', async
   expect(sh(top, 'show', 'HEAD:notes/a.md')).toBe('settled\n')
   expect(sh(top, 'rev-parse', '--verify', 'HEAD^2').trim()).not.toBe('')
   expect(sh(top, 'diff', '--cached', '--name-only').trim()).toBe('outside.txt')
-})
-
-test('a merge of histories with nothing in common is finished the same way', async () => {
-  const top = await repo()
-  const vault = path.join(top, 'notes')
-  await mkdir(vault)
-  await commit(top, { 'notes/a.md': 'ours\n' })
-  sh(top, 'checkout', '-q', '--orphan', 'other')
-  await writeFile(path.join(vault, 'a.md'), 'theirs\n')
-  await writeFile(path.join(top, 'incoming.txt'), 'from the other history\n')
-  sh(top, 'add', '.')
-  sh(top, 'commit', '-q', '-m', 'theirs')
-  sh(top, 'checkout', '-q', 'main')
-  expect(() => sh(top, 'merge', '-q', '--allow-unrelated-histories', 'other')).toThrow(/merge/)
-
-  await writeFile(path.join(top, 'staged.txt'), 'mine\n')
-  sh(top, 'add', 'staged.txt')
-  await writeFile(path.join(vault, 'a.md'), 'settled\n')
-
-  const git = gitOf(vault, true)
-  await git.refresh()
-  await git.resolveConflict('a.md', { side: 'disk' })
-  await git.finishMerge()
-
-  expect(sh(top, 'show', 'HEAD:incoming.txt')).toBe('from the other history\n')
-  expect(sh(top, 'diff', '--cached', '--name-only').trim()).toBe('staged.txt')
 })
 
 test('many files are discarded at once, however long their names', async () => {
