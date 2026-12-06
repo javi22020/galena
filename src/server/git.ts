@@ -760,12 +760,7 @@ for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete ENV[na
  * waits is ended after a while rather than left to hold up all the others;
  * the same goes for one that prints more than `MAX_OUTPUT` bytes.
  */
-function run(
-  cwd: string,
-  args: string[],
-  input?: string,
-  env?: NodeJS.ProcessEnv,
-): Promise<Output> {
+function run(cwd: string, args: string[], input?: string, env?: NodeJS.ProcessEnv): Promise<Output> {
   return new Promise((resolve, reject) => {
     const proc = spawn('git', args, {
       cwd,

@@ -73,8 +73,7 @@ const CMD_SPECIAL = /([()[\]%!^"`<>&|;, *?])/g
  * every argument is quoted for the program that reads it (quotes and the
  * backslashes before them are escaped) and then every character cmd.exe
  * itself would act on (`& | < > ^ % ( ) !` and the quotes, among others) is
- * escaped with `^`. Needed for npx, which is a .cmd script on Windows and
- * cannot be started without cmd.exe.
+ * escaped with `^`.
  */
 export function cmdLine(command: string, args: string[]): string {
   const quote = (arg: string) =>

@@ -687,7 +687,7 @@ function onChatMessage(message: ChatMessage): void {
   if (message.sessionId !== chatId) return
   if (!chat) return void buffered.push(message)
   const step = chatStep(chat.seq, message.seq)
-  if (step === 'stale') return // the snapshot already contains it
+  if (step === 'stale') return
   // Events were missed: what is on screen cannot be trusted, so load it again.
   if (step === 'gap') return void selectChat(message.sessionId)
   set({ chat: { ...applyEvent(chat, message.event), seq: message.seq } })

@@ -221,8 +221,9 @@ export function useAriaShortcut(id: ShortcutId): string | undefined {
 
 /**
  * What each shortcut does right now; the handler set last runs, and when it is
- * removed the one before it takes over again. A handler that returns false did nothing, and lets the keys through,
- * to the browser or the system, as if the shortcut were not set.
+ * removed the one before it takes over again. A handler that returns false did
+ * nothing, and lets the keys through, to the browser or the system, as if the
+ * shortcut were not set.
  */
 type Handler = () => boolean | void
 

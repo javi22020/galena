@@ -41,8 +41,8 @@ export class NoteIndex {
     }
     await Promise.all(Array.from({ length: Math.min(READERS, paths.length) }, reader))
     paths.forEach((path, i) => {
-      const text = texts[i]!
-      if (text !== null) this.set(path, text)
+      const text = texts[i]
+      if (text != null) this.set(path, text)
     })
   }
 

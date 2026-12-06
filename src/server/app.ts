@@ -92,7 +92,7 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
 
   const app = new Hono<{ Bindings: HttpBindings }>()
 
-  // Nor may other sites embed what answers, or tell from it what is in the vault.
+  // Other sites may not embed an answer, or tell from it what is in the vault.
   // Only `frame-ancestors`: a fuller policy could break the app.
   const harden = (response: Response): Response => {
     response.headers.set('cross-origin-resource-policy', 'same-origin')
