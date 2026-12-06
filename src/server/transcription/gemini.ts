@@ -37,7 +37,7 @@ const MIME_TYPES = new Set([
   'audio/alaw',
   'audio/mulaw',
   'audio/webm',
-  // What Safari records.
+  // What Safari records; sent as `audio/m4a`, the name the API has for it.
   'audio/mp4',
 ])
 
@@ -82,7 +82,7 @@ export const gemini: TranscriptionProvider = {
     const data = Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength).toString('base64')
     const body = {
       model,
-      input: [{ type: 'audio', mime_type: mimeType, data }],
+      input: [{ type: 'audio', mime_type: mimeType === 'audio/mp4' ? 'audio/m4a' : mimeType, data }],
       // Nothing is kept on Google's side for later retrieval.
       store: false,
     }

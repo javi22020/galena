@@ -90,6 +90,13 @@ test('the audio goes inline, in base64, and nothing is stored by Google', async 
   })
 })
 
+test('a Safari recording, which is MP4, is sent under the name the API has for it', async () => {
+  expect(gemini.mimeTypes.has('audio/mp4')).toBe(true)
+  fetchMock.mockResolvedValueOnce(json(COMPLETED))
+  await gemini.transcribe({ key: KEY, model: 'm', audio: new Uint8Array([1]), mimeType: 'audio/mp4' })
+  expect(JSON.parse(sent(0).init.body as string).input[0].mime_type).toBe('audio/m4a')
+})
+
 test('the text is that of the model output; an unfinished interaction is an error', () => {
   expect(
     transcript({
@@ -280,10 +287,6 @@ test('the API never sends the key back, and takes changes only from the app', as
     body: new Uint8Array([1, 2, 3]),
   })
   expect(await transcribed.json()).toEqual({ text: 'Hola, esto es una prueba.' })
-})
-
-test('Safari recordings, which are MP4, are taken', () => {
-  expect(gemini.mimeTypes.has('audio/mp4')).toBe(true)
 })
 
 test('an answer whose body cannot be read is a 502, and a harmless request is tried again', async () => {
