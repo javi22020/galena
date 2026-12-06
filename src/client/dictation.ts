@@ -249,8 +249,9 @@ export async function startDictation(target: DictationTarget): Promise<void> {
   try {
     context = new AudioContext()
     void context.resume().catch(() => {})
+    // Echo cancellation mutes the first seconds of speech.
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true },
     })
     // Discarded while the browser asked for the microphone, maybe for another dictation.
     if (mine !== generation) return release(stream, context)
