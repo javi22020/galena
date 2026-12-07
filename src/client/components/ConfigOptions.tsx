@@ -112,7 +112,9 @@ export function ModelPicker({ session, option }: { session: SessionMeta; option:
     change(session, option, value)
   }
   // Keep the highlighted choice in view as it moves with the arrow keys.
-  useEffect(() => active.current?.scrollIntoView({ block: 'nearest' }), [index, query])
+  useEffect(() => {
+    active.current?.scrollIntoView({ block: 'nearest' })
+  }, [index, query])
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return
