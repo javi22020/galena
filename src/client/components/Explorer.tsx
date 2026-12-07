@@ -157,9 +157,9 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
     const moved = selected.has(from)
       ? topmost(selected).filter((path) => entries.find((entry) => entry.path === path)?.type !== 'asset')
       : [from]
-    // A folder cannot be moved into itself.
-    const movable = moved.filter((path) => folder !== path && !folder.startsWith(`${path}/`))
-    void inTurn(movable, (path) => movePath(path, join(folder, path.slice(path.lastIndexOf('/') + 1))))
+    // A folder cannot be moved into itself, so a drop on one of them moves nothing.
+    if (moved.some((path) => folder === path || folder.startsWith(`${path}/`))) return
+    void inTurn(moved, (path) => movePath(path, join(folder, path.slice(path.lastIndexOf('/') + 1))))
   }
 
   const onRowClick = (event: MouseEvent, { path, type }: Entry) => {
