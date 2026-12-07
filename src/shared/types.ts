@@ -39,6 +39,8 @@ export interface FolderListing {
 export interface Settings {
   /** Agents shown in the chat selector, keyed by registry id. */
   agents: Record<string, { command?: string }>
+  /** The colour picked to replace the default indigo, as `#rrggbb`; null keeps it. */
+  accent: string | null
   editor: {
     fontSize: number
     lineWrap: boolean
@@ -54,6 +56,7 @@ export interface Settings {
 
 export const defaultSettings: Settings = {
   agents: {},
+  accent: null,
   editor: { fontSize: 15, lineWrap: true, fonts: { heading: 'geist', text: 'geist', code: 'geist-mono' } },
   git: { excludeGalena: true, parentRepo: false },
 }
