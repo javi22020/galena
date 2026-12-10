@@ -17,9 +17,11 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu'
 import { collapse, enter, stagger } from '@/lib/motion'
+import { mac } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { noteName, parentOf } from '../../shared/links'
 import type { Entry, NewEntryType } from '../../shared/types'
+import { range, topmost } from '../explorer-selection'
 import { ancestors, createEntry, movePath, openNote, removePath, showError, showImage, useStore } from '../store'
 import { ConfirmDialog, type Confirmation } from './ConfirmDialog'
 
@@ -60,23 +62,34 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
   const [draft, setDraft] = useState<Draft | null>(null)
   /** The entry the context menu is for; null is the empty area (the vault root). */
   const [target, setTarget] = useState<Entry | null>(null)
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  /** Where a Shift+click range starts from. */
+  const [anchor, setAnchor] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const nameInput = useRef<HTMLInputElement>(null)
   const tree = useMemo(() => buildTree(entries), [entries])
 
   const expand = (paths: string[]) => setExpanded((current) => new Set([...current, ...paths]))
-  const toggle = (path: string) =>
-    setExpanded((current) => {
-      const next = new Set(current)
-      if (!next.delete(path)) next.add(path)
-      return next
-    })
+  const toggle = (path: string) => setExpanded((current) => toggled(current, path))
+  const selectOnly = (path: string | null) => {
+    setSelected(new Set(path === null ? [] : [path]))
+    setAnchor(path)
+  }
 
   // Keep the note being edited visible in the tree when it changes.
   const [shownPath, setShownPath] = useState(activePath)
   if (activePath !== shownPath) {
     setShownPath(activePath)
     if (activePath) expand(ancestors(activePath))
+  }
+
+  // Keep the selection to entries that still exist.
+  const [selectedIn, setSelectedIn] = useState(entries)
+  if (entries !== selectedIn) {
+    setSelectedIn(entries)
+    const paths = new Set(entries.map((entry) => entry.path))
+    setSelected((current) => new Set([...current].filter((path) => paths.has(path))))
+    setAnchor((current) => (current !== null && paths.has(current) ? current : null))
   }
 
   const startCreate = (parent: string, type: NewEntryType) => {
@@ -111,27 +124,67 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
     return true
   }
 
-  const remove = (entry: Entry) =>
-    setConfirmation({
-      title: `Delete "${noteName(entry.path)}"?`,
-      description: `The ${DELETED[entry.type]} moved to .galena/trash.`,
-      action: 'Delete',
-      run: () => void removePath(entry.path).catch(showError),
-    })
+  const remove = (paths: Iterable<string>) => {
+    // What is inside a folder goes along with it.
+    const top = new Set(topmost(paths))
+    const removed = entries.filter((entry) => top.has(entry.path))
+    const [entry] = removed
+    if (removed.length > 1) {
+      setConfirmation({
+        title: `Delete ${removed.length} items?`,
+        description: removed.some(({ type }) => type === 'dir')
+          ? 'The selected items and everything in the selected folders are moved to .galena/trash.'
+          : 'The selected items are moved to .galena/trash.',
+        action: 'Delete',
+        run: () => void inTurn(removed.map(({ path }) => path), removePath),
+      })
+    } else if (entry) {
+      setConfirmation({
+        title: `Delete "${noteName(entry.path)}"?`,
+        description: `The ${DELETED[entry.type]} moved to .galena/trash.`,
+        action: 'Delete',
+        run: () => void removePath(entry.path).catch(showError),
+      })
+    }
+  }
 
   const onDrop = (event: DragEvent, folder: string) => {
     event.preventDefault()
     event.stopPropagation()
     const from = event.dataTransfer.getData('text/galena-path')
-    // A folder cannot be moved into itself.
-    if (!from || folder === from || folder.startsWith(`${from}/`)) return
-    void movePath(from, join(folder, from.slice(from.lastIndexOf('/') + 1))).catch(showError)
+    if (!from) return
+    // A selected row takes the rest of the selection along, except images, which are not moved.
+    const moved = selected.has(from)
+      ? topmost(selected).filter((path) => entries.find((entry) => entry.path === path)?.type !== 'asset')
+      : [from]
+    // A folder cannot be moved into itself, so a drop on one of them moves nothing.
+    if (moved.some((path) => folder === path || folder.startsWith(`${path}/`))) return
+    void inTurn(moved, (path) => movePath(path, join(folder, path.slice(path.lastIndexOf('/') + 1))))
   }
 
-  // Runs before the menu opens, so its items act on the row under the pointer.
+  const onRowClick = (event: MouseEvent, { path, type }: Entry) => {
+    // On a Mac that is the context menu.
+    if (mac && event.ctrlKey) return
+    if (event.shiftKey) {
+      setSelected(new Set(range(visiblePaths(tree, expanded), anchor, path)))
+    } else if (mac ? event.metaKey : event.ctrlKey) {
+      setSelected((current) => toggled(current, path))
+      setAnchor(path)
+    } else {
+      selectOnly(path)
+      if (type === 'dir') toggle(path)
+      else if (type === 'asset') showImage(path)
+      else openNote(path)
+    }
+  }
+
+  // Runs before the menu opens, so its items act on the row under the pointer,
+  // or on the whole selection when that row is in it.
   const onContextMenu = (event: MouseEvent) => {
     const path = (event.target as Element).closest<HTMLElement>('[data-path]')?.dataset.path
-    setTarget(entries.find((entry) => entry.path === path) ?? null)
+    const clicked = entries.find((entry) => entry.path === path) ?? null
+    setTarget(clicked)
+    if (!clicked || !selected.has(clicked.path)) selectOnly(clicked?.path ?? null)
   }
 
   const renderDraft = (depth: number) => (
@@ -155,13 +208,15 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
         const asset = type === 'asset'
         const open = expanded.has(path)
         const active = path === activePath
+        const chosen = selected.has(path)
         return (
           <motion.div key={path} variants={enter}>
             <div
               data-path={path}
               className={cn(
-                'flex h-[30px] cursor-pointer items-center gap-2 rounded-sm pr-2 transition-colors hover:bg-accent',
-                active ? 'bg-accent' : !dir && 'text-muted-foreground',
+                'flex h-[30px] cursor-pointer items-center gap-2 rounded-sm pr-2 transition-colors',
+                !chosen && 'hover:bg-accent',
+                chosen ? 'bg-foreground/10' : active ? 'bg-accent' : !dir && 'text-muted-foreground',
                 (active || dir) && 'font-medium',
               )}
               style={indent(depth)}
@@ -169,7 +224,7 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
               onDragStart={(e) => e.dataTransfer.setData('text/galena-path', path)}
               onDragOver={dir ? (e) => e.preventDefault() : undefined}
               onDrop={dir ? (e) => onDrop(e, path) : undefined}
-              onClick={() => (dir ? toggle(path) : asset ? showImage(path) : openNote(path))}
+              onClick={(e) => onRowClick(e, entry)}
             >
               {dir ? (
                 <ChevronRight
@@ -199,6 +254,7 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
   )
 
   const folder = target ? (target.type === 'dir' ? target.path : parentOf(target.path)) : ''
+  const many = selected.size > 1
 
   return (
     <>
@@ -206,12 +262,22 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
         <ContextMenuTrigger asChild>
           <motion.nav
             className="-mx-1 flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-1 text-[13px]"
+            tabIndex={0}
             variants={stagger()}
             initial="hidden"
             animate="show"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => onDrop(e, '')}
             onContextMenu={onContextMenu}
+            // Rows are inside: only a click on the empty area reaches the tree itself.
+            onClick={(e) => {
+              if (e.target === e.currentTarget) selectOnly(null)
+            }}
+            onKeyDown={(e) => {
+              // Not while naming an entry, whose field is inside.
+              if (e.target !== e.currentTarget) return
+              if (e.key === 'Delete' || (mac && e.metaKey && e.key === 'Backspace')) remove(selected)
+            }}
           >
             {renderNodes(tree, '', 0)}
             {!entries.length && !draft && (
@@ -234,10 +300,10 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
           {target && (
             <>
               <ContextMenuSeparator />
-              {target.type !== 'asset' && (
+              {!many && target.type !== 'asset' && (
                 <ContextMenuItem onSelect={() => setDraft({ rename: target })}>Rename</ContextMenuItem>
               )}
-              <ContextMenuItem variant="destructive" onSelect={() => remove(target)}>
+              <ContextMenuItem variant="destructive" onSelect={() => remove(many ? selected : [target.path])}>
                 Delete
               </ContextMenuItem>
             </>
@@ -294,6 +360,26 @@ function NameInput({ ref, depth, initial, onDone }: NameInputProps) {
 }
 
 const join = (folder: string, name: string) => (folder ? `${folder}/${name}` : name)
+
+/** `set` with `path` added, or taken out if it was in it. */
+function toggled(set: ReadonlySet<string>, path: string): Set<string> {
+  const next = new Set(set)
+  if (!next.delete(path)) next.add(path)
+  return next
+}
+
+/** Runs `step` on each path, one after another, reporting each failure. */
+async function inTurn(paths: string[], step: (path: string) => Promise<void>) {
+  for (const path of paths) await step(path).catch(showError)
+}
+
+/** The paths of the rows on screen, in order: what is in a closed folder is not. */
+function visiblePaths(nodes: Node[], expanded: ReadonlySet<string>): string[] {
+  return nodes.flatMap(({ entry, children }) => [
+    entry.path,
+    ...(expanded.has(entry.path) ? visiblePaths(children, expanded) : []),
+  ])
+}
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 

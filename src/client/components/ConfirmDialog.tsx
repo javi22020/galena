@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -29,10 +29,21 @@ export function ConfirmDialog({ request, onClose }: ConfirmDialogProps) {
   // The last request stays on screen while the dialog animates out.
   const [shown, setShown] = useState(request)
   if (request && request !== shown) setShown(request)
+  // Opened without a trigger, which is where Radix would put the focus back, so
+  // it goes back by hand to what had it before.
+  const opener = useRef<HTMLElement | null>(null)
 
   return (
     <AlertDialog open={!!request} onOpenChange={(open) => !open && onClose()}>
-      <AlertDialogContent>
+      <AlertDialogContent
+        onOpenAutoFocus={() => {
+          opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          opener.current?.focus()
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>{shown?.title}</AlertDialogTitle>
           <AlertDialogDescription>{shown?.description}</AlertDialogDescription>
