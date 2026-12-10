@@ -11,6 +11,7 @@ import { AGENT_OVERLAY, EXPLORER_OVERLAY, PANEL_SHARE, useMediaQuery, type Side 
 import { smooth } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { codeFonts, textFonts } from '../../shared/fonts'
+import { redrawDiagrams } from '../diagram'
 import { useShortcut } from '../shortcuts'
 import { editorHooks, resizePanel, setDrawer, setModal, toggleAgent, toggleExplorer, useStore } from '../store'
 import { toggleTheme, useTheme } from '../theme'
@@ -33,6 +34,7 @@ import { ThemeToggle } from './ThemeToggle'
 export function Workspace() {
   const fontSize = useStore((s) => s.settings.editor.fontSize)
   const fonts = useStore((s) => s.settings.editor.fonts)
+  const accent = useStore((s) => s.settings.accent)
   // Not the whole layout: the widths change on every pointer move of a Resizer, and only the panels use them.
   const showLeft = useStore((s) => s.layout.showLeft)
   const showRight = useStore((s) => s.layout.showRight)
@@ -45,6 +47,15 @@ export function Workspace() {
 
   useShortcut('palette', () => setModal('palette'))
   useShortcut('save', () => void editorHooks.flush())
+
+  // On the root, unlike the fonts: dialogs, menus and the colours read for
+  // diagrams are outside this element. Set before the first paint.
+  useLayoutEffect(() => {
+    const root = document.documentElement.style
+    if (accent) root.setProperty('--brand-pick', accent)
+    redrawDiagrams()
+    return () => void root.removeProperty('--brand-pick')
+  }, [accent])
 
   return (
     <div

@@ -121,6 +121,21 @@ test('a JSON body has a size limit, and a note below it goes through', async () 
   })
 })
 
+test('the accent colour is kept only as #rrggbb, in lowercase, since it ends up in the CSS', async () => {
+  await withVault('accent', async (galena) => {
+    const save = async (accent: unknown) => {
+      const body = JSON.stringify({ accent })
+      const response = await galena.app.request('/api/settings', { method: 'PUT', headers: sameOrigin, body })
+      return ((await response.json()) as { accent: unknown }).accent
+    }
+    expect(await save('#AABBCC')).toBe('#aabbcc')
+    expect(await save('red;}')).toBeNull()
+    expect(await save('#abc')).toBeNull()
+    expect(await save(0x2563eb)).toBeNull()
+    expect(await save(null)).toBeNull()
+  })
+})
+
 test('an image of a kind that is not accepted is refused before its bytes are read', async () => {
   await withVault('images', async (galena) => {
     const request = new Request(`http://${host}/api/image?name=notes.txt`, {

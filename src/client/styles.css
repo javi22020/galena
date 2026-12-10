@@ -93,8 +93,12 @@
   --border: #e4e4e7;
   --input: #e4e4e7;
   --ring: var(--brand);
-  --brand: #4f46e5;
-  --brand-soft: #eef2ff;
+  /* Indigo, unless an accent was picked (`--brand-pick`, set by Workspace.tsx). */
+  --brand: var(--brand-custom, #4f46e5);
+  --brand-soft: var(--brand-custom-soft, #eef2ff);
+  /* Kept dark enough to read on the background, and only a tint behind text. */
+  --brand-custom: oklch(from var(--brand-pick) min(l, 0.55) c h);
+  --brand-custom-soft: oklch(from var(--brand-pick) 0.96 min(c, 0.02) h);
   --success: #15803d;
   --success-soft: #dcfce7;
   --warning: #b45309;
@@ -130,8 +134,11 @@
   --accent: #1f1f23;
   --border: #27272a;
   --input: #2e2e33;
-  --brand: #a5b4fc;
-  --brand-soft: #1e1b4b;
+  --brand: var(--brand-custom, #a5b4fc);
+  --brand-soft: var(--brand-custom-soft, #1e1b4b);
+  /* Kept light enough to read on the background, and only a deep shade behind text. */
+  --brand-custom: oklch(from var(--brand-pick) max(l, 0.78) min(c, 0.12) h);
+  --brand-custom-soft: oklch(from var(--brand-pick) 0.26 min(c, 0.09) h);
   --success: #4ade80;
   --success-soft: #052e16;
   --warning: #fbbf24;

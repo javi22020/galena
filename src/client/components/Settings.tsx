@@ -1,10 +1,12 @@
-import { useEffect, useState, type ReactNode, type SubmitEvent } from 'react'
+import { Plus } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode, type SubmitEvent } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
+import { cn } from '@/lib/utils'
 import { codeFonts, textFonts } from '../../shared/fonts'
 import type { Settings as SettingsData, TranscriptionModel } from '../../shared/types'
 import { api } from '../api'
@@ -171,6 +173,13 @@ function SettingsBody() {
             onCheckedChange={(parentRepo) => update({ git: { ...settings.git, parentRepo } })}
           />
         </Field>
+      </Section>
+
+      <Section
+        title="Appearance"
+        description="The accent colours links, the text cursor, selected text and focus outlines in this vault."
+      >
+        <AccentField value={settings.accent} onChange={(accent) => update({ accent })} />
       </Section>
 
       <Section title="Editor">
@@ -386,6 +395,69 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       {label}
       <span className="flex items-center gap-3">{children}</span>
     </label>
+  )
+}
+
+/** The accents offered; null is the built-in indigo. Any other colour comes from the Custom swatch. */
+const ACCENTS: [name: string, color: string | null][] = [
+  ['Default', null],
+  ['Grey', '#52525b'],
+  ['Blue', '#2563eb'],
+  ['Teal', '#0d9488'],
+  ['Pink', '#db2777'],
+]
+/** The built-in indigo, as styles.css has it in the light theme. */
+const INDIGO = '#4f46e5'
+
+/** A row of swatches, the last one opening the system's colour picker for any other. */
+function AccentField({ value, onChange }: { value: string | null; onChange: (accent: string | null) => void }) {
+  const picker = useRef<HTMLInputElement>(null)
+  const custom = value !== null && !ACCENTS.some(([, color]) => color === value)
+  // Rings in grey, since the accent is what is being picked.
+  const swatch =
+    'size-6 rounded-full ring-offset-2 ring-offset-background outline-none aria-pressed:ring-2 aria-pressed:ring-foreground focus-visible:ring-2 focus-visible:ring-muted-foreground'
+  // Not a Field: its <label> would hand a click on the name to the first swatch.
+  return (
+    <div role="group" aria-label="Accent colour" className="flex min-h-8 items-center justify-between gap-3">
+      Accent colour
+      <span className="relative flex items-center gap-2.5">
+        {ACCENTS.map(([name, color]) => (
+          <button
+            key={name}
+            type="button"
+            aria-label={name}
+            aria-pressed={color === value}
+            className={swatch}
+            style={{ backgroundColor: color ?? INDIGO }}
+            onClick={() => onChange(color)}
+          />
+        ))}
+        <button
+          type="button"
+          aria-label="Custom"
+          aria-pressed={custom}
+          className={cn(
+            swatch,
+            'flex items-center justify-center',
+            !custom && 'border border-dashed border-muted-foreground text-muted-foreground',
+          )}
+          style={custom ? { backgroundColor: value } : undefined}
+          onClick={() => picker.current?.click()}
+        >
+          {!custom && <Plus className="size-3.5" />}
+        </button>
+        {/* Under the Custom swatch, where the browser opens its picker. */}
+        <input
+          ref={picker}
+          type="color"
+          tabIndex={-1}
+          aria-hidden
+          className="sr-only right-0"
+          value={value ?? INDIGO}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      </span>
+    </div>
   )
 }
 

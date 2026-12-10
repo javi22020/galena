@@ -222,8 +222,11 @@ export function showDiagram(element: HTMLElement, source: string, onDraw?: (fail
   paint(element)
 }
 
-useTheme.subscribe(() => {
+/** Draws every diagram again in the colours now on screen, after a change of theme or accent. */
+export function redrawDiagrams(): void {
   cache.clear()
   configured = false
   for (const element of document.querySelectorAll<HTMLElement>('.diagram')) paint(element)
-})
+}
+
+useTheme.subscribe(redrawDiagrams)

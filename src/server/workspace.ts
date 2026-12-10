@@ -113,8 +113,11 @@ function normalize(input: unknown): Settings {
   const fontSize = Number(raw.editor?.fontSize) || defaultSettings.editor.fontSize
   const fonts = { ...defaultSettings.editor.fonts, ...raw.editor?.fonts }
   const fallback = defaultSettings.editor.fonts
+  // It ends up in the page's CSS, so nothing but a colour gets through.
+  const accent = typeof raw.accent === 'string' && /^#[0-9a-f]{6}$/i.test(raw.accent) ? raw.accent.toLowerCase() : null
   return {
     agents,
+    accent,
     editor: {
       fontSize: Math.min(28, Math.max(10, fontSize)),
       lineWrap: raw.editor?.lineWrap !== false,
