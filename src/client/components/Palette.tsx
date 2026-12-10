@@ -115,7 +115,9 @@ function PaletteBody() {
   }, [mode, query])
 
   // Keep the highlighted row in view as it moves with the arrow keys.
-  useEffect(() => active.current?.scrollIntoView({ block: 'nearest' }), [index, items])
+  useEffect(() => {
+    active.current?.scrollIntoView({ block: 'nearest' })
+  }, [index, items])
 
   const run = (item: Item | undefined) => {
     if (!item) return
