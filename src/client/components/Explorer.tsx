@@ -191,6 +191,7 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
     <NameInput
       ref={nameInput}
       depth={depth}
+      dir={(draft && 'rename' in draft ? draft.rename.type : draft?.type) === 'dir'}
       initial={draft && 'rename' in draft ? noteName(draft.rename.path) : ''}
       onDone={commit}
     />
@@ -319,12 +320,14 @@ export function Explorer({ ref }: { ref?: Ref<ExplorerHandle> }) {
 interface NameInputProps {
   ref: Ref<HTMLInputElement>
   depth: number
+  /** Shows a folder's icon in front instead of a note's. */
+  dir: boolean
   initial: string
   /** Called with the typed name, or with an empty string when cancelled; resolves to false to keep the field open. */
   onDone: (name: string) => Promise<boolean>
 }
 
-function NameInput({ ref, depth, initial, onDone }: NameInputProps) {
+function NameInput({ ref, depth, dir, initial, onDone }: NameInputProps) {
   // Escape removes the field, which may still fire a blur afterwards.
   const done = useRef(false)
   const finish = (name: string) => {
@@ -335,14 +338,20 @@ function NameInput({ ref, depth, initial, onDone }: NameInputProps) {
     })
   }
   return (
-    <div className="flex h-[30px] items-center pr-1" style={indent(depth)}>
+    <div className="flex h-[30px] items-center gap-2 pr-1" style={indent(depth)}>
+      {dir ? (
+        <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+      ) : (
+        <File className="size-3.5 shrink-0 text-muted-foreground" />
+      )}
+      {/* Pulled left by its border and padding, so the name stays where the row shows it. */}
       <input
         ref={ref}
         autoFocus
         defaultValue={initial}
         placeholder="Name"
         spellCheck={false}
-        className="h-6 min-w-0 flex-1 rounded-sm border border-ring bg-background px-1.5 ring-3 ring-ring/50 outline-none placeholder:text-muted-foreground"
+        className="-ml-[5px] h-6 min-w-0 flex-1 rounded-sm border border-input bg-background px-1 outline-none placeholder:text-muted-foreground"
         onFocus={(e) => e.target.select()}
         onBlur={(e) => finish(e.target.value)}
         onKeyDown={(e) => {

@@ -271,7 +271,7 @@ function Resizer({ onResize }: { onResize: (dx: number) => void }) {
   }
   return (
     <div
-      className="z-10 -mx-[3px] w-1.5 shrink-0 cursor-col-resize touch-none transition-colors hover:bg-brand/40 active:bg-brand/40"
+      className="z-10 -mx-[3px] w-1.5 shrink-0 cursor-col-resize touch-none transition-colors hover:bg-border active:bg-border"
       onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
       onPointerMove={onPointerMove}
     />
