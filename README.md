@@ -1,6 +1,10 @@
 # Galena
 
-![Galena icon](.github/logo.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/logo-light.svg">
+  <img alt="Galena icon" src=".github/logo-light.svg">
+</picture>
 
 A local Markdown notes editor in the spirit of Obsidian, with coding agents
 (Claude, Codex, Gemini CLI and others) built in through the
