@@ -4,7 +4,11 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 // Keep the real editor state and tab store. The view forwards edits without needing a DOM.
 const { views, api, updates } = vi.hoisted(() => ({
   views: [] as { state: EditorState; dispatch: (spec: TransactionSpec) => void }[],
-  api: { read: vi.fn<(path: string) => Promise<string>>(), write: vi.fn<(path: string, text: string) => Promise<void>>() },
+  api: {
+    read: vi.fn<(path: string) => Promise<string>>(),
+    write: vi.fn<(path: string, text: string) => Promise<void>>(),
+    state: async () => ({ vault: null, recents: [] }),
+  },
   updates: {} as { notify: (update: { docChanged: boolean }) => void },
 }))
 vi.mock('@codemirror/view', async (original) => {
@@ -44,7 +48,7 @@ vi.stubGlobal('window', { addEventListener: () => {}, setTimeout: (run: () => vo
 vi.stubGlobal('matchMedia', () => ({ addEventListener: () => {} }))
 vi.stubGlobal('localStorage', { getItem: () => null })
 const { NoteEditor } = await import('./editor')
-const { activeTab, closeTab, openNote, patchTab, useStore } = await import('./store')
+const { activeTab, closeTab, goHome, openNote, patchTab, sync, useStore } = await import('./store')
 
 let editor: InstanceType<typeof NoteEditor>
 let id: number
@@ -122,6 +126,54 @@ test('edits made during a close survive the first save', async () => {
   await closeTab(id)
   expect(api.write).toHaveBeenLastCalledWith('note.md', 'hello! more')
   expect(activeTab()).toBeUndefined()
+})
+
+test('a reconnect with no vault cannot send a draft back to the home screen', async () => {
+  await sync()
+  expect(useStore.getState().phase).toBe('workspace')
+  expect(activeTab()?.dirty).toBe(true)
+  expect(views[0]!.state.doc.toString()).toBe('hello!')
+})
+
+test('going home keeps a background draft with a conflict until it is saved', async () => {
+  patchTab(id, { conflict: true })
+  openNote('other.md')
+  await goHome()
+  expect(useStore.getState().phase).toBe('workspace')
+  expect(api.write).not.toHaveBeenCalled()
+  openNote('note.md')
+  expect(views[0]!.state.doc.toString()).toBe('hello!')
+  await editor.resolveConflict(id, 'mine')
+  await goHome()
+  expect(api.write).toHaveBeenCalledWith('note.md', 'hello!')
+  expect(useStore.getState().phase).toBe('home')
+})
+
+test('going home retries a failed background save and only leaves once all notes are saved', async () => {
+  api.write.mockRejectedValue(new Error('Disk full'))
+  openNote('other.md')
+  await goHome()
+  expect(useStore.getState().phase).toBe('workspace')
+  api.write.mockResolvedValue(undefined)
+  views[0]!.dispatch({ changes: { from: 5, insert: ' again' } })
+  await goHome()
+  expect(api.write.mock.calls.slice(-2)).toEqual([['note.md', 'hello!'], ['other.md', 'hello again']])
+  expect(useStore.getState().phase).toBe('home')
+})
+
+test('going home checks for edits made while the save was in flight', async () => {
+  let finish!: () => void
+  api.write.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+  const leaving = goHome()
+  await vi.waitFor(() => expect(api.write).toHaveBeenCalledWith('note.md', 'hello!'))
+  views[0]!.dispatch({ changes: { from: 6, insert: ' more' } })
+  finish()
+  await leaving
+  expect(useStore.getState().phase).toBe('workspace')
+  expect(activeTab()?.dirty).toBe(true)
+  await goHome()
+  expect(api.write).toHaveBeenLastCalledWith('note.md', 'hello! more')
+  expect(useStore.getState().phase).toBe('home')
 })
 
 test('a save while a write is under way waits for it, and writes again if it failed', async () => {

@@ -211,7 +211,7 @@ async function load(): Promise<void> {
   const tabsBefore = new Set(get().tabs.map((tab) => tab.id))
   try {
     const state = await api.state()
-    if (!state.vault) return set({ phase: 'home', ...state })
+    if (!state.vault) return enterHome(state)
     // Listening before loading, so that nothing that happens meanwhile is missed.
     // The chat on screen is stale from here on; its live events wait for its new snapshot.
     set({ chat: null })
@@ -294,6 +294,25 @@ function onServerEvent(event: ServerEvent): void {
 }
 
 // Vault and files
+
+/** Leaving the workspace destroys the editor, including the drafts in background tabs. */
+export async function goHome(): Promise<void> {
+  for (const tab of get().tabs) {
+    if (!(await editorHooks.flush(tab.id))) {
+      // Write failures already show their error.
+      if (tab.conflict) showError(new Error(`Resolve the conflict in ${tab.path} before leaving this vault.`))
+      return
+    }
+  }
+  enterHome()
+}
+
+function enterHome(state?: AppState): void {
+  // Edits can arrive while a save is in flight, or the server can restart without a vault.
+  const pending = get().tabs.find((tab) => tab.dirty)
+  if (pending) return showError(new Error(`${pending.path} still has unsaved edits.`))
+  set({ phase: 'home', ...state })
+}
 
 export async function openVault(path: string): Promise<void> {
   await switchVault(() => api.openVault(path))

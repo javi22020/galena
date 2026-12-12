@@ -3,7 +3,7 @@ import { useMemo, useRef, useState } from 'react'
 import { Kbd } from '@/components/ui/kbd'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useShortcutLabel } from '../shortcuts'
-import { refreshGit, setModal, useStore } from '../store'
+import { goHome, refreshGit, setModal, useStore } from '../store'
 import { Explorer, type ExplorerHandle } from './Explorer'
 import { GitPanel } from './GitPanel'
 import { IconButton } from './IconButton'
@@ -26,7 +26,7 @@ export function Sidebar() {
       <button
         className="flex h-11 shrink-0 items-center gap-2.5 rounded-md p-1.5 text-left transition-colors outline-none hover:bg-accent focus-visible:bg-accent"
         title={`${vault?.path}\nOpen another vault`}
-        onClick={() => useStore.setState({ phase: 'home' })}
+        onClick={() => void goHome()}
       >
         <Logo className="size-7 shrink-0" />
         <span className="flex min-w-0 flex-1 flex-col leading-tight">
