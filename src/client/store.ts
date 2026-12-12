@@ -147,8 +147,8 @@ const noEditor = { flush: async () => true, insert: () => false }
 
 /** Lets the store reach the editor, which lives outside React state. */
 export const editorHooks: {
-  /** Saves pending edits of the note on screen; false if they are still unsaved (the save failed, or a conflict is open). */
-  flush: () => Promise<boolean>
+  /** Saves a tab, by default the note on screen. False if the save failed or a conflict is open. */
+  flush: (id?: number) => Promise<boolean>
   /** Puts text at the cursor of the note on screen; says whether there was one to put it in. */
   insert: (text: string) => boolean
 } = { ...noEditor }
@@ -341,17 +341,18 @@ export function openNote(path: string, line?: number): void {
 }
 
 export async function closeTab(id: number): Promise<void> {
-  // Edits that could not be saved stay on screen rather than being thrown away.
-  if (get().active === id && !(await editorHooks.flush())) {
-    // A failed write has already shown its error; a conflict has not.
-    if (get().tabs.find((t) => t.id === id)?.conflict) {
-      showError(new Error('This note has a conflict to resolve before it can be closed.'))
-    }
-    return
-  }
+  // Even a background tab may still be saving, or waiting for a conflict to be resolved.
+  const saved = await editorHooks.flush(id)
   const { tabs, active } = get()
   const index = tabs.findIndex((t) => t.id === id)
   if (index < 0) return
+  const tab = tabs[index]!
+  // Another edit may have arrived while the previous version was being written.
+  if (!saved || tab.dirty) {
+    if (tab.conflict) showError(new Error('This note has a conflict to resolve before it can be closed.'))
+    else if (saved) showError(new Error('This note still has unsaved edits.'))
+    return
+  }
   const rest = tabs.filter((t) => t.id !== id)
   const neighbour = rest[Math.min(index, rest.length - 1)]
   set({ tabs: rest, active: active === id ? (neighbour?.id ?? null) : active })

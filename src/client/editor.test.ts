@@ -1,58 +1,127 @@
 import { EditorState, type TransactionSpec } from '@codemirror/state'
-import { beforeEach, expect, test, vi } from 'vitest'
-import { createStore, type StoreApi } from 'zustand/vanilla'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-// The editor without a DOM: a view that only holds its state, and a store with just what the editor reads.
-const { views, api, store } = vi.hoisted(() => ({
+// Keep the real editor state and tab store. The view forwards edits without needing a DOM.
+const { views, api, updates } = vi.hoisted(() => ({
   views: [] as { state: EditorState; dispatch: (spec: TransactionSpec) => void }[],
   api: { read: vi.fn<(path: string) => Promise<string>>(), write: vi.fn<(path: string, text: string) => Promise<void>>() },
-  store: { tabs: [{ id: 1, path: 'note.md', dirty: false, conflict: false }], active: 1, settings: { editor: {} } },
+  updates: {} as { notify: (update: { docChanged: boolean }) => void },
 }))
-vi.mock('@codemirror/view', () => ({
-  EditorView: class {
-    state = EditorState.create()
-    constructor() {
-      views.push(this)
-    }
-    setState(state: EditorState) {
-      this.state = state
-    }
-    dispatch(spec: TransactionSpec) {
-      this.state = this.state.update(spec).state
-    }
-    focus() {}
-  },
-}))
-vi.mock('./codemirror', async () => ({ lineWrap: new (await import('@codemirror/state')).Compartment(), noteExtensions: () => [] }))
-vi.mock('./preview', () => ({}))
-vi.mock('./api', () => ({ api }))
-vi.mock('./store', () => {
-  const useStore = createStore(() => store)
+vi.mock('@codemirror/view', async (original) => {
+  const { EditorView } = await original<typeof import('@codemirror/view')>()
   return {
-    useStore,
-    editorHooks: {},
-    onFsEvent: () => () => {},
-    patchTab: (id: number, patch: object) =>
-      useStore.setState({ tabs: useStore.getState().tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)) }),
-    showError: vi.fn<(error: unknown) => void>(),
+    EditorView: class {
+      static editable = EditorView.editable
+      state = EditorState.create()
+      constructor() {
+        views.push(this)
+      }
+      setState(state: EditorState) {
+        this.state = state
+      }
+      dispatch(spec: TransactionSpec) {
+        const transaction = this.state.update(spec)
+        this.state = transaction.state
+        updates.notify({ docChanged: transaction.docChanged })
+      }
+      focus() {}
+      destroy() {}
+    },
   }
 })
+vi.mock('./codemirror', async () => ({
+  lineWrap: new (await import('@codemirror/state')).Compartment(),
+  noteExtensions: (notify: typeof updates.notify) => {
+    updates.notify = notify
+    return []
+  },
+}))
+vi.mock('./preview', () => ({}))
+vi.mock('./api', () => ({ api }))
+vi.mock('sonner', () => ({ toast: { error: vi.fn<() => void>() } }))
 
+vi.stubGlobal('window', { addEventListener: () => {}, setTimeout: (run: () => void, ms: number) => setTimeout(run, ms) })
+vi.stubGlobal('matchMedia', () => ({ addEventListener: () => {} }))
+vi.stubGlobal('localStorage', { getItem: () => null })
 const { NoteEditor } = await import('./editor')
-const { useStore } = (await import('./store')) as unknown as { useStore: StoreApi<typeof store> }
+const { activeTab, closeTab, openNote, patchTab, useStore } = await import('./store')
 
 let editor: InstanceType<typeof NoteEditor>
+let id: number
 
 beforeEach(async () => {
-  useStore.setState(store, true)
+  useStore.setState({ phase: 'workspace', tabs: [], active: null })
   views.length = 0
-  api.read.mockResolvedValue('hello')
-  api.write.mockReset()
+  api.read.mockReset().mockResolvedValue('hello')
+  api.write.mockReset().mockResolvedValue(undefined)
   editor = new NoteEditor({} as HTMLElement)
+  openNote('note.md')
+  id = activeTab()!.id
   await vi.waitFor(() => {
     if (views[0]!.state.doc.toString() !== 'hello') throw new Error('The note is not loaded yet')
   })
-  views[0]!.dispatch({ changes: { from: 5, insert: '!' } }) // an unsaved edit
+  views[0]!.dispatch({ changes: { from: 5, insert: '!' } })
+})
+
+afterEach(() => {
+  useStore.setState({ tabs: [], active: null })
+  editor.destroy()
+  vi.useRealTimers()
+})
+
+test('while another note loads the old text cannot take edits that would be lost', async () => {
+  openNote('other.md')
+  expect(views[0]!.state.readOnly).toBe(true)
+  await vi.waitFor(() => expect(views[0]!.state.readOnly).toBe(false))
+  expect(api.write).toHaveBeenCalledWith('note.md', 'hello!')
+})
+
+test('closing a background tab with a conflict keeps the local text', async () => {
+  patchTab(id, { conflict: true })
+  openNote('other.md')
+  await closeTab(id)
+  expect(useStore.getState().tabs).toContainEqual(expect.objectContaining({ id, dirty: true, conflict: true }))
+  openNote('note.md')
+  expect(views[0]!.state.doc.toString()).toBe('hello!')
+  expect(api.write).not.toHaveBeenCalled()
+})
+
+test('closing a background tab does not cancel the active note’s autosave', async () => {
+  openNote('other.md')
+  await vi.waitFor(() => expect(views[0]!.state.doc.toString()).toBe('hello'))
+  vi.useFakeTimers()
+  views[0]!.dispatch({ changes: { from: 5, insert: ' again' } })
+  await closeTab(id)
+  expect(activeTab()?.dirty).toBe(true)
+  await vi.advanceTimersByTimeAsync(800)
+  expect(api.write).toHaveBeenLastCalledWith('other.md', 'hello again')
+  expect(activeTab()?.dirty).toBe(false)
+})
+
+test('closing a background tab waits for its save and keeps the tab on failure', async () => {
+  api.write.mockRejectedValue(new Error('Disk full'))
+  openNote('other.md')
+  await closeTab(id)
+  expect(activeTab()?.path).toBe('other.md')
+  expect(useStore.getState().tabs).toContainEqual(expect.objectContaining({ id, dirty: true }))
+  api.write.mockResolvedValue(undefined)
+  await closeTab(id)
+  expect(api.write).toHaveBeenLastCalledWith('note.md', 'hello!')
+  expect(useStore.getState().tabs.map((tab) => tab.path)).toEqual(['other.md'])
+})
+
+test('edits made during a close survive the first save', async () => {
+  let finish!: () => void
+  api.write.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+  const closing = closeTab(id)
+  await vi.waitFor(() => expect(api.write).toHaveBeenCalledWith('note.md', 'hello!'))
+  views[0]!.dispatch({ changes: { from: 6, insert: ' more' } })
+  finish()
+  await closing
+  expect(activeTab()).toMatchObject({ id, dirty: true })
+  await closeTab(id)
+  expect(api.write).toHaveBeenLastCalledWith('note.md', 'hello! more')
+  expect(activeTab()).toBeUndefined()
 })
 
 test('a save while a write is under way waits for it, and writes again if it failed', async () => {
