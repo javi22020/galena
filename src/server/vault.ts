@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { serial } from '../shared/serial'
 import type { Entry, NewEntryType } from '../shared/types'
 import { imageType } from './images'
-import { exists, hasCode, HttpError, isPortableName } from './util'
+import { hasCode, HttpError, isPortableName } from './util'
 
 /**
  * File access to a vault folder. Every method takes vault-relative paths and
@@ -15,6 +16,8 @@ export class Vault {
   readonly name: string
   /** Galena's own folder inside the vault: settings, sessions, trash. */
   readonly configDir: string
+  // Keep the destination check and the operation that claims the name together.
+  private readonly claimName = serial()
 
   /** The vault's folder with every link on its way resolved, to tell where links lead. */
   private readonly realRoot: string
@@ -148,29 +151,32 @@ export class Vault {
     await writeFile(abs, content)
   }
 
-  async create(rel: string, type: NewEntryType): Promise<void> {
-    const abs = await this.checked(rel, false)
-    if (await exists(abs)) throw new HttpError(409, `Already exists: ${rel}`)
-    if (type === 'dir') {
-      await mkdir(abs, { recursive: true })
-    } else {
+  create(rel: string, type: NewEntryType): Promise<void> {
+    return this.claimName(async () => {
+      const abs = await this.checked(rel, false)
       await mkdir(path.dirname(abs), { recursive: true })
-      // Another request may have created it since the check above.
-      await writeFile(abs, '', { flag: 'wx' }).catch((error) => {
+      try {
+        if (type === 'dir') await mkdir(abs)
+        else await writeFile(abs, '', { flag: 'wx' })
+      } catch (error) {
         if (hasCode(error, 'EEXIST')) throw new HttpError(409, `Already exists: ${rel}`)
         throw error
-      })
-    }
+      }
+    })
   }
 
-  async move(from: string, to: string): Promise<void> {
-    const source = await this.checked(from, false)
-    const target = await this.checked(to, false)
-    if ((await exists(target)) && !(await isSameFile(source, target))) {
-      throw new HttpError(409, `Already exists: ${to}`)
-    }
-    await mkdir(path.dirname(target), { recursive: true })
-    await rename(source, target)
+  move(from: string, to: string): Promise<void> {
+    return this.claimName(async () => {
+      const source = await this.checked(from, false)
+      const target = await this.checked(to, false)
+      await mkdir(path.dirname(target), { recursive: true })
+      // A dangling symbolic link also occupies its name.
+      const taken = await lstat(target).catch((error) => {
+        if (!hasCode(error, 'ENOENT')) throw error
+      })
+      if (taken && !(await isSameFile(source, target))) throw new HttpError(409, `Already exists: ${to}`)
+      await rename(source, target)
+    })
   }
 
   /** Deleting moves the entry to `.galena/trash`, so it can be recovered by hand. */
@@ -190,6 +196,6 @@ export class Vault {
 /** Whether two paths are one file, as a rename that only changes case is on a case-insensitive disk. */
 async function isSameFile(a: string, b: string): Promise<boolean> {
   if (a === b || a.toLowerCase() !== b.toLowerCase()) return false
-  const [x, y] = await Promise.all([stat(a, { bigint: true }), stat(b, { bigint: true })])
+  const [x, y] = await Promise.all([lstat(a, { bigint: true }), lstat(b, { bigint: true })])
   return x.dev === y.dev && x.ino === y.ino
 }
