@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, expect, test, vi } from 'vitest'
@@ -99,6 +99,34 @@ async function withVault(name: string, run: (galena: Galena) => Promise<void>): 
     await galena.close()
   }
 }
+
+test('a switch while a save is arriving cannot redirect the save', async () => {
+  await withVault('before', async (galena) => {
+    const second = path.join(scratch, 'after')
+    await mkdir(second)
+    await writeFile(path.join(second, 'note.md'), 'another note')
+    const body = JSON.stringify({ path: 'note.md', content: 'old window' })
+    let send!: () => void
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        send = () => {
+          controller.enqueue(new TextEncoder().encode(body))
+          controller.close()
+        }
+      },
+    })
+    const saving = galena.app.request('/api/file', {
+      method: 'PUT',
+      headers: sameOrigin,
+      body: stream,
+      duplex: 'half',
+    } as RequestInit)
+    expect((await open(galena, second)).status).toBe(200)
+    send()
+    expect((await saving).status).toBe(409)
+    expect(await readFile(path.join(second, 'note.md'), 'utf8')).toBe('another note')
+  })
+})
 
 test('a body that is not a JSON object is refused as a bad request', async () => {
   await withVault('bodies', async (galena) => {

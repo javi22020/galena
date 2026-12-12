@@ -29,8 +29,10 @@ export interface GalenaOptions {
   clientDir?: string
 }
 
+type Env = { Bindings: HttpBindings; Variables: { workspace: Workspace | null } }
+
 export interface Galena {
-  app: Hono<{ Bindings: HttpBindings }>
+  app: Hono<Env>
   close(): Promise<void>
 }
 
@@ -57,8 +59,9 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   }
 
   let workspace: Workspace | null = null
-  const current = (): Workspace => {
+  const current = (c: Context<Env>): Workspace => {
     if (!workspace) throw new HttpError(409, 'No vault is open')
+    if (c.get('workspace') !== workspace) throw new HttpError(409, 'The open vault has changed.')
     return workspace
   }
   const exclusively = serial()
@@ -90,7 +93,7 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
     })
   if (options.vault) await openVault(options.vault)
 
-  const app = new Hono<{ Bindings: HttpBindings }>()
+  const app = new Hono<Env>()
 
   app.onError((error, c) => {
     // The browser gave up (a discarded dictation): there is no one to answer.
@@ -128,6 +131,8 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   })
 
   app.use('/api/*', (c, next) => {
+    // Reading the request body may take long enough for another window to switch vaults.
+    c.set('workspace', workspace)
     if (RAW_BODY_ROUTES.has(c.req.path)) return next()
     return bodyLimit({
       maxSize: MAX_JSON_SIZE,
@@ -184,33 +189,33 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
 
   // Files
 
-  app.get('/api/tree', async (c) => c.json(await current().vault.list()))
+  app.get('/api/tree', async (c) => c.json(await current(c).vault.list()))
 
   app.get('/api/file', async (c) => {
-    return c.json({ content: await current().vault.read(text(c.req.query('path'), 'path')) })
+    return c.json({ content: await current(c).vault.read(text(c.req.query('path'), 'path')) })
   })
 
   app.put('/api/file', async (c) => {
     const body = await jsonBody(c)
-    await current().vault.write(text(body.path, 'path'), text(body.content, 'content', true))
+    await current(c).vault.write(text(body.path, 'path'), text(body.content, 'content', true))
     return c.json({})
   })
 
   app.post('/api/file', async (c) => {
     const body = await jsonBody(c)
     const type: NewEntryType = body.type === 'dir' ? 'dir' : 'file'
-    await current().vault.create(text(body.path, 'path'), type)
+    await current(c).vault.create(text(body.path, 'path'), type)
     return c.json({})
   })
 
   app.post('/api/move', async (c) => {
     const body = await jsonBody(c)
-    await current().vault.move(text(body.from, 'from'), text(body.to, 'to'))
+    await current(c).vault.move(text(body.from, 'from'), text(body.to, 'to'))
     return c.json({})
   })
 
   app.delete('/api/file', async (c) => {
-    await current().vault.remove(text(c.req.query('path'), 'path'))
+    await current(c).vault.remove(text(c.req.query('path'), 'path'))
     return c.json({})
   })
 
@@ -219,7 +224,7 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   app.get('/api/image', async (c) => {
     const rel = text(c.req.query('path'), 'path')
     const headers = imageHeaders(rel)
-    return new Response(await current().vault.readBytes(rel), { headers })
+    return new Response(await current(c).vault.readBytes(rel), { headers })
   })
 
   // The image is the body, as it is; the server picks where it goes and answers with its path.
@@ -236,28 +241,28 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
       // Before the image is read: a body that will be refused need not be held.
       if (!imageType(name)) throw new HttpError(415, 'Only PNG, JPEG, GIF, WEBP and SVG images can be added')
       const bytes = new Uint8Array(await c.req.arrayBuffer())
-      return c.json({ path: await saveImage(current().vault, name, bytes) })
+      return c.json({ path: await saveImage(current(c).vault, name, bytes) })
     },
   )
 
   // Index
 
   app.get('/api/backlinks', (c) => {
-    return c.json(current().index.backlinks(text(c.req.query('path'), 'path')))
+    return c.json(current(c).index.backlinks(text(c.req.query('path'), 'path')))
   })
 
-  app.get('/api/graph', (c) => c.json(current().index.graph()))
+  app.get('/api/graph', (c) => c.json(current(c).index.graph()))
 
   app.get('/api/search', (c) => {
-    const { index } = current()
+    const { index } = current(c)
     const query = c.req.query('q') ?? ''
     return c.json(c.req.query('kind') === 'text' ? index.searchText(query) : index.searchNames(query))
   })
 
   // Settings and agents
 
-  app.get('/api/settings', (c) => c.json(current().settings))
-  app.put('/api/settings', async (c) => c.json(await current().saveSettings(await jsonBody(c))))
+  app.get('/api/settings', (c) => c.json(current(c).settings))
+  app.put('/api/settings', async (c) => c.json(await current(c).saveSettings(await jsonBody(c))))
   // Dictation. The key goes in and is never sent back; the audio is the body, as it is.
 
   const transcription = new Transcription()
@@ -295,23 +300,23 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   // Git
 
   app.get('/api/git/diff', async (c) => {
-    return c.json(await current().git.diff(text(c.req.query('path'), 'path')))
+    return c.json(await current(c).git.diff(text(c.req.query('path'), 'path')))
   })
 
   app.get('/api/git/image', async (c) => {
     const side = c.req.query('side') === 'before' ? 'before' : 'after'
     const rel = text(c.req.query('path'), 'path')
     const headers = imageHeaders(rel)
-    return new Response(await current().git.raw(rel, side), { headers })
+    return new Response(await current(c).git.raw(rel, side), { headers })
   })
 
   app.get('/api/git/conflict', async (c) => {
-    return c.json(await current().git.conflict(text(c.req.query('path'), 'path')))
+    return c.json(await current(c).git.conflict(text(c.req.query('path'), 'path')))
   })
 
   // Every action answers with the status it leaves.
   app.post('/api/git/:action', async (c) => {
-    const { git } = current()
+    const { git } = current(c)
     const body = await jsonBody(c)
     const message = typeof body.message === 'string' ? body.message : ''
     const actions: Record<GitAction, () => Promise<GitStatus>> = {
@@ -339,24 +344,24 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
 
   // Agent sessions
 
-  app.get('/api/sessions', (c) => c.json(current().sessions.list()))
+  app.get('/api/sessions', (c) => c.json(current(c).sessions.list()))
 
   // A new chat is the agent's draft: an existing one is reused, never duplicated.
   app.post('/api/sessions', async (c) => {
     const body = await jsonBody(c)
-    return c.json(current().sessions.draft(text(body.agentId, 'agentId')).meta)
+    return c.json(current(c).sessions.draft(text(body.agentId, 'agentId')).meta)
   })
 
-  app.get('/api/sessions/:id', (c) => c.json(current().sessions.get(c.req.param('id')).detail()))
+  app.get('/api/sessions/:id', (c) => c.json(current(c).sessions.get(c.req.param('id')).detail()))
 
   app.delete('/api/sessions/:id', async (c) => {
-    await current().sessions.delete(c.req.param('id'))
+    await current(c).sessions.delete(c.req.param('id'))
     return c.json({})
   })
 
   app.post('/api/sessions/:id/start', async (c) => {
     try {
-      await current().sessions.get(c.req.param('id')).start()
+      await current(c).sessions.get(c.req.param('id')).start()
     } catch (error) {
       // A sign-in request is shown in the chat; it is not a failure to start.
       if (!(error instanceof HttpError && error.status === 401)) throw error
@@ -368,34 +373,34 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
     const body = await jsonBody(c)
     const value: unknown = body.value
     if (typeof value !== 'string' && typeof value !== 'boolean') throw new HttpError(400, 'Missing "value"')
-    await current().sessions.get(c.req.param('id')).setConfig(text(body.configId, 'configId'), value)
+    await current(c).sessions.get(c.req.param('id')).setConfig(text(body.configId, 'configId'), value)
     return c.json({})
   })
 
   app.post('/api/sessions/:id/prompt', async (c) => {
     const body = await jsonBody(c)
     const activeNote = body.activeNote === undefined ? undefined : text(body.activeNote, 'activeNote')
-    await current()
+    await current(c)
       .sessions.get(c.req.param('id'))
       .prompt(text(body.text, 'text'), contextRefs(body.context), activeNote)
     return c.json({})
   })
 
   app.post('/api/sessions/:id/cancel', async (c) => {
-    await current().sessions.get(c.req.param('id')).cancel()
+    await current(c).sessions.get(c.req.param('id')).cancel()
     return c.json({})
   })
 
   app.post('/api/sessions/:id/permission', async (c) => {
     const body = await jsonBody(c)
     const optionId = typeof body.optionId === 'string' ? body.optionId : null
-    current().sessions.get(c.req.param('id')).answerPermission(text(body.requestId, 'requestId'), optionId)
+    current(c).sessions.get(c.req.param('id')).answerPermission(text(body.requestId, 'requestId'), optionId)
     return c.json({})
   })
 
   app.post('/api/sessions/:id/authenticate', async (c) => {
     const body = await jsonBody(c)
-    await current().sessions.get(c.req.param('id')).authenticate(text(body.methodId, 'methodId'))
+    await current(c).sessions.get(c.req.param('id')).authenticate(text(body.methodId, 'methodId'))
     return c.json({})
   })
 
