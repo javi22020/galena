@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { upgradeWebSocket, type HttpBindings } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
@@ -29,7 +30,7 @@ export interface GalenaOptions {
   clientDir?: string
 }
 
-type Env = { Bindings: HttpBindings; Variables: { workspace: Workspace | null } }
+type Env = { Bindings: HttpBindings }
 
 export interface Galena {
   app: Hono<Env>
@@ -58,18 +59,23 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
     }
   }
 
-  let workspace: Workspace | null = null
-  const current = (c: Context<Env>): Workspace => {
-    if (!workspace) throw new HttpError(409, 'No vault is open')
-    if (c.get('workspace') !== workspace) throw new HttpError(409, 'The open vault has changed.')
-    return workspace
+  let opened: { id: string; workspace: Workspace } | null = null
+  const current = (c: Context): Workspace => {
+    if (!opened) throw new HttpError(409, 'No vault is open')
+    // Images and WebSockets carry the id in their URL. Check at the point of use,
+    // since the vault can change before the request arrives or while its body is read.
+    const id = c.req.header('x-galena-vault') ?? c.req.query('vault')
+    if (id !== opened.id) throw new HttpError(409, 'The open vault has changed. Copy any unsaved edits before reloading.')
+    return opened.workspace
   }
   const exclusively = serial()
   const recentsExclusively = serial()
   const closeWorkspace = async () => {
-    const old = workspace
-    workspace = null
-    await old?.close()
+    const old = opened
+    opened = null
+    for (const socket of sockets) socket.close()
+    sockets.clear()
+    await old?.workspace.close()
   }
   // The list is a convenience: an unreadable file starts it over instead of
   // keeping every vault from opening.
@@ -83,13 +89,18 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   const openVault = (dir: string) =>
     exclusively(async () => {
       await closeWorkspace()
-      workspace = await Workspace.open(dir, broadcast)
+      const id = randomUUID()
+      const workspace = await Workspace.open(dir, (event) => {
+        if (opened?.id === id) broadcast(event)
+      })
+      opened = { id, workspace }
       const { root } = workspace.vault
       // The vault is open by now: a list that cannot be kept does not undo that.
       await recentsExclusively(async () => {
         const recents = await readRecents()
         await writeJson(RECENTS_FILE, [root, ...recents.filter((r) => r !== root)].slice(0, 10))
       }).catch((error) => console.error('Could not save the recent vaults:', error))
+      return { id }
     })
   if (options.vault) await openVault(options.vault)
 
@@ -131,8 +142,6 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   })
 
   app.use('/api/*', (c, next) => {
-    // Reading the request body may take long enough for another window to switch vaults.
-    c.set('workspace', workspace)
     if (RAW_BODY_ROUTES.has(c.req.path)) return next()
     return bodyLimit({
       maxSize: MAX_JSON_SIZE,
@@ -144,31 +153,36 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
 
   app.get(
     '/api/ws',
-    upgradeWebSocket(() => ({
-      onOpen: (_event, socket) => void sockets.add(socket),
-      onClose: (_event, socket) => void sockets.delete(socket),
-    })),
+    upgradeWebSocket((c) => {
+      const workspace = current(c)
+      return {
+        onOpen: (_event, socket) => {
+          if (opened?.workspace === workspace) sockets.add(socket)
+          else socket.close()
+        },
+        onClose: (_event, socket) => void sockets.delete(socket),
+      }
+    }),
   )
 
   // Vault
 
   app.get('/api/state', async (c) => {
-    const vault = workspace && { path: workspace.vault.root, name: workspace.vault.name }
+    const vault = opened && { id: opened.id, path: opened.workspace.vault.root, name: opened.workspace.vault.name }
     const state: AppState = { vault, recents: await readRecents() }
     return c.json(state)
   })
 
   app.post('/api/vault', async (c) => {
     const body = await jsonBody(c)
-    await openVault(expandHome(text(body.path, 'path')))
-    return c.json({})
+    return c.json(await openVault(expandHome(text(body.path, 'path'))))
   })
 
   // A new vault is a new, empty folder, opened right away.
   app.post('/api/vault/new', async (c) => {
     const body = await jsonBody(c)
-    await openVault(await createFolder(text(body.parent, 'parent'), text(body.name, 'name')))
-    return c.json({})
+    const folder = await createFolder(text(body.parent, 'parent'), text(body.name, 'name'))
+    return c.json(await openVault(folder))
   })
 
   // Only the entry in the list goes: the folder and its notes stay where they are.
@@ -413,7 +427,6 @@ export async function createGalena(options: GalenaOptions): Promise<Galena> {
   return {
     app,
     async close() {
-      for (const socket of sockets) socket.close()
       await exclusively(closeWorkspace)
     },
   }

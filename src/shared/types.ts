@@ -23,7 +23,8 @@ export interface Entry {
 export type NewEntryType = Exclude<Entry['type'], 'asset'>
 
 export interface AppState {
-  vault: { path: string; name: string } | null
+  /** The id changes on every opening, even for the same folder. */
+  vault: { id: string; path: string; name: string } | null
   recents: string[]
 }
 

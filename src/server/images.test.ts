@@ -31,11 +31,13 @@ function bytes(text: string): Uint8Array<ArrayBuffer> {
 }
 
 const host = '127.0.0.1:5173'
+const state = await (await galena.app.request('/api/state', { headers: { host } })).json()
+const headers = { host, 'x-galena-vault': state.vault.id }
 
-const get = (url: string) => galena.app.request(url, { headers: { host } })
+const get = (url: string) => galena.app.request(url, { headers })
 
 const post = (url: string, body?: Uint8Array<ArrayBuffer> | string) =>
-  galena.app.request(url, { method: 'POST', body, headers: { host, origin: `http://${host}` } })
+  galena.app.request(url, { method: 'POST', body, headers: { ...headers, origin: `http://${host}` } })
 
 const upload = (name: string, body: Uint8Array<ArrayBuffer> | string) =>
   post(`/api/image?${new URLSearchParams({ name })}`, body)

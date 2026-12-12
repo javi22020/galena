@@ -39,9 +39,12 @@ export function errorMessage(data: unknown, response: { status: number; statusTe
 /** A file in the body is sent as it is; anything else as JSON. */
 async function request<T = void>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const json = body !== undefined && !(body instanceof Blob)
+  const headers = new Headers()
+  if (json) headers.set('content-type', 'application/json')
+  if (api.vaultId) headers.set('x-galena-vault', api.vaultId)
   const response = await fetch(`/api/${path}`, {
     method,
-    headers: json ? { 'content-type': 'application/json' } : undefined,
+    headers,
     body: json ? JSON.stringify(body) : (body as Blob | undefined),
     signal,
   })
@@ -51,15 +54,18 @@ async function request<T = void>(method: string, path: string, body?: unknown, s
 }
 
 const query = (params: Record<string, string>) => new URLSearchParams(params).toString()
+const imageQuery = (params: Record<string, string>) => query(api.vaultId ? { ...params, vault: api.vaultId } : params)
 
 /** What follows the action when calling it: its body, for the ones that take one. */
 export type GitBody<A extends GitAction> = GitActions[A] extends void ? [] : [body: GitActions[A]]
 
 export const api = {
+  /** Bound to this window on startup and when it explicitly opens another vault. */
+  vaultId: '',
   state: () => request<AppState>('GET', 'state'),
-  openVault: (path: string) => request('POST', 'vault', { path }),
+  openVault: (path: string) => request<{ id: string }>('POST', 'vault', { path }),
   /** Makes the folder `name` inside `parent` and opens it. */
-  createVault: (parent: string, name: string) => request('POST', 'vault/new', { parent, name }),
+  createVault: (parent: string, name: string) => request<{ id: string }>('POST', 'vault/new', { parent, name }),
   /** Takes a vault off the list of recent ones. */
   forgetVault: (path: string) => request('DELETE', `recents?${query({ path })}`),
   /** Without a path, the home folder. */
@@ -75,7 +81,7 @@ export const api = {
   remove: (path: string) => request('DELETE', `file?${query({ path })}`),
 
   /** Where the browser loads an image of the vault from. */
-  imageUrl: (path: string) => `/api/image?${query({ path })}`,
+  imageUrl: (path: string) => `/api/image?${imageQuery({ path })}`,
   /** Stores an image in the vault's `assets/` folder; answers with the path it was given. */
   uploadImage: (file: File) =>
     request<{ path: string }>('POST', `image?${query({ name: file.name })}`, file).then((image) => image.path),
@@ -107,7 +113,7 @@ export const api = {
 
   gitDiff: (path: string) => request<GitDiff>('GET', `git/diff?${query({ path })}`),
   /** Where the browser loads a changed image from, as it was in the last commit or as it is now. */
-  gitImageUrl: (path: string, side: 'before' | 'after') => `/api/git/image?${query({ path, side })}`,
+  gitImageUrl: (path: string, side: 'before' | 'after') => `/api/git/image?${imageQuery({ path, side })}`,
   gitConflict: (path: string) => request<GitConflict>('GET', `git/conflict?${query({ path })}`),
   /** Answers with the status the action leaves. */
   gitRun: <A extends GitAction>(action: A, ...[body]: GitBody<A>) =>

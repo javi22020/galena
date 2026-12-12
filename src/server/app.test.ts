@@ -1,7 +1,10 @@
+import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { createAdaptorServer } from '@hono/node-server'
 import { afterAll, expect, test, vi } from 'vitest'
+import { WebSocket, WebSocketServer } from 'ws'
 import type { Galena } from './app'
 
 // Opening a vault adds it to the recent ones, kept in the user's config
@@ -89,19 +92,23 @@ async function open(galena: Galena, dir: string): Promise<Response> {
 }
 
 /** Runs `run` on a Galena with a new, empty vault open, and closes it. */
-async function withVault(name: string, run: (galena: Galena) => Promise<void>): Promise<void> {
+async function withVault(
+  name: string,
+  run: (galena: Galena, headers: Record<string, string>) => Promise<void>,
+): Promise<void> {
   const root = path.join(scratch, name)
   await mkdir(root)
   const galena = await createGalena({ vault: root })
   try {
-    await run(galena)
+    const state = await (await galena.app.request('/api/state', { headers: { host } })).json()
+    await run(galena, { ...sameOrigin, 'x-galena-vault': state.vault.id })
   } finally {
     await galena.close()
   }
 }
 
 test('a switch while a save is arriving cannot redirect the save', async () => {
-  await withVault('before', async (galena) => {
+  await withVault('before', async (galena, headers) => {
     const second = path.join(scratch, 'after')
     await mkdir(second)
     await writeFile(path.join(second, 'note.md'), 'another note')
@@ -117,7 +124,7 @@ test('a switch while a save is arriving cannot redirect the save', async () => {
     })
     const saving = galena.app.request('/api/file', {
       method: 'PUT',
-      headers: sameOrigin,
+      headers,
       body: stream,
       duplex: 'half',
     } as RequestInit)
@@ -128,9 +135,103 @@ test('a switch while a save is arriving cannot redirect the save', async () => {
   })
 })
 
+test('reopening the same folder invalidates the previous opening and requires a vault id', async () => {
+  await withVault('reopened', async (galena, headers) => {
+    const body = JSON.stringify({ path: 'note.md', content: 'from an old tab' })
+    const save = (headers: Record<string, string>) => galena.app.request('/api/file', { method: 'PUT', headers, body })
+    expect((await save(sameOrigin)).status).toBe(409)
+    expect((await save(headers)).status).toBe(200)
+    const reopened = await open(galena, path.join(scratch, 'reopened'))
+    const { id } = await reopened.json()
+    expect(id).toBeTruthy()
+    expect(id).not.toBe(headers['x-galena-vault'])
+    expect((await save(headers)).status).toBe(409)
+    expect((await save({ ...sameOrigin, 'x-galena-vault': id })).status).toBe(200)
+  })
+})
+
+test('switching vaults closes old WebSockets and refuses their old URLs', async () => {
+  await withVault('sockets', async (galena, headers) => {
+    const server = createAdaptorServer({
+      fetch: galena.app.fetch,
+      websocket: { server: new WebSocketServer({ noServer: true }) },
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP port')
+      const host = `127.0.0.1:${address.port}`
+      const connect = () => new WebSocket(`ws://${host}/api/ws?vault=${headers['x-galena-vault']}`, { origin: `http://${host}` })
+      const socket = connect()
+      await once(socket, 'open')
+      const closed = once(socket, 'close')
+      expect((await open(galena, path.join(scratch, 'sockets'))).status).toBe(200)
+      await closed
+      await expect(once(connect(), 'open')).rejects.toThrow(/409/)
+    } finally {
+      server.close()
+    }
+  })
+})
+
+test('a window editing one vault cannot change another, even after reconnecting', async () => {
+  await withVault('original', async (galena) => {
+    const first = path.join(scratch, 'original')
+    const second = path.join(scratch, 'another')
+    await mkdir(second)
+    await writeFile(path.join(second, 'note.md'), 'another note')
+
+    // The first window uses the normal client. A separate request switches vaults.
+    vi.stubGlobal('window', { addEventListener: () => {}, setTimeout })
+    vi.stubGlobal('matchMedia', () => ({ addEventListener: () => {} }))
+    vi.stubGlobal('localStorage', { getItem: () => null })
+    vi.stubGlobal('location', { host })
+    vi.stubGlobal('WebSocket', class { close() {} })
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      const headers = new Headers(init.headers)
+      headers.set('host', host)
+      headers.set('origin', sameOrigin.origin)
+      return galena.app.request(url, { ...init, headers })
+    })
+    const { api } = await import('../client/api')
+    const agents = vi.spyOn(api, 'agents').mockResolvedValue([])
+    try {
+      const { sync, openNote, activeTab, openVault, useStore } = await import('../client/store')
+      await sync()
+      await api.write('note.md', 'original note')
+      openNote('note.md')
+      const text = await api.read('note.md')
+      const image = api.imageUrl('image.png')
+      await writeFile(path.join(first, 'image.png'), 'original')
+      expect((await galena.app.request(image, { headers: { host } })).status).toBe(200)
+      expect((await open(galena, second)).status).toBe(200)
+      expect((await galena.app.request(image, { headers: { host } })).status).toBe(409)
+      await expect(api.write('note.md', text + ' edited')).rejects.toMatchObject({ status: 409 })
+      await sync()
+      expect(useStore.getState().vault?.path).toBe(first)
+      expect(activeTab()?.path).toBe('note.md')
+      await expect(api.write('note.md', text + ' edited')).rejects.toMatchObject({ status: 409 })
+      await expect(api.move('note.md', 'moved.md')).rejects.toMatchObject({ status: 409 })
+      await expect(api.remove('note.md')).rejects.toMatchObject({ status: 409 })
+      await expect(api.create('new.md', 'file')).rejects.toMatchObject({ status: 409 })
+      await expect(api.read('note.md')).rejects.toMatchObject({ status: 409 })
+      expect(await readFile(path.join(first, 'note.md'), 'utf8')).toBe('original note')
+      expect(await readFile(path.join(second, 'note.md'), 'utf8')).toBe('another note')
+
+      await openVault(second)
+      await api.write('note.md', 'a new edit')
+      expect(await readFile(path.join(second, 'note.md'), 'utf8')).toBe('a new edit')
+    } finally {
+      agents.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 test('a body that is not a JSON object is refused as a bad request', async () => {
-  await withVault('bodies', async (galena) => {
-    const put = (body: string) => galena.app.request('/api/file', { method: 'PUT', headers: sameOrigin, body })
+  await withVault('bodies', async (galena, headers) => {
+    const put = (body: string) => galena.app.request('/api/file', { method: 'PUT', headers, body })
     expect((await put('{"path": "a.md"')).status).toBe(400)
     expect((await put('')).status).toBe(400)
     expect((await put('null')).status).toBe(400)
@@ -141,19 +242,19 @@ test('a body that is not a JSON object is refused as a bad request', async () =>
 })
 
 test('a JSON body has a size limit, and a note below it goes through', async () => {
-  await withVault('limit', async (galena) => {
+  await withVault('limit', async (galena, headers) => {
     const put = (content: string) =>
-      galena.app.request('/api/file', { method: 'PUT', headers: sameOrigin, body: JSON.stringify({ path: 'a.md', content }) })
+      galena.app.request('/api/file', { method: 'PUT', headers, body: JSON.stringify({ path: 'a.md', content }) })
     expect((await put('x'.repeat(5 * 1024 * 1024))).status).toBe(200)
     expect((await put('x'.repeat(33 * 1024 * 1024))).status).toBe(413)
   })
 })
 
 test('the accent colour is kept only as #rrggbb, in lowercase, since it ends up in the CSS', async () => {
-  await withVault('accent', async (galena) => {
+  await withVault('accent', async (galena, headers) => {
     const save = async (accent: unknown) => {
       const body = JSON.stringify({ accent })
-      const response = await galena.app.request('/api/settings', { method: 'PUT', headers: sameOrigin, body })
+      const response = await galena.app.request('/api/settings', { method: 'PUT', headers, body })
       return ((await response.json()) as { accent: unknown }).accent
     }
     expect(await save('#AABBCC')).toBe('#aabbcc')
@@ -165,10 +266,10 @@ test('the accent colour is kept only as #rrggbb, in lowercase, since it ends up 
 })
 
 test('an image of a kind that is not accepted is refused before its bytes are read', async () => {
-  await withVault('images', async (galena) => {
+  await withVault('images', async (galena, headers) => {
     const request = new Request(`http://${host}/api/image?name=notes.txt`, {
       method: 'POST',
-      headers: { host, origin: sameOrigin.origin },
+      headers,
       body: 'text',
     })
     const arrayBuffer = vi.spyOn(Request.prototype, 'arrayBuffer')
@@ -268,7 +369,7 @@ test('when a vault cannot be opened, none is left open and the error is the one 
 })
 
 test('a body over the limit sent without a length is refused too, not failed', async () => {
-  await withVault('chunked', async (galena) => {
+  await withVault('chunked', async (galena, headers) => {
     const chunk = new Uint8Array(1024 * 1024).fill(120)
     let sent = 0
     const body = new ReadableStream<Uint8Array>({
@@ -279,7 +380,7 @@ test('a body over the limit sent without a length is refused too, not failed', a
     })
     const response = await galena.app.request('/api/file', {
       method: 'PUT',
-      headers: sameOrigin,
+      headers,
       body,
       duplex: 'half',
     } as RequestInit)

@@ -213,15 +213,16 @@ async function load(): Promise<void> {
     const state = await api.state()
     if (!state.vault) return set({ phase: 'home', ...state })
     // Listening before loading, so that nothing that happens meanwhile is missed.
+    if (!connect(state.vault.id)) return
     // The chat on screen is stale from here on; its live events wait for its new snapshot.
     set({ chat: null })
-    connect()
     const [entries, settings, sessions, transcription] = await Promise.all([
       api.tree(),
       api.settings(),
       api.sessions(),
       api.transcription(),
     ])
+    if (api.vaultId !== state.vault.id) return
     const agentId = get().agentId in settings.agents ? get().agentId : firstAgent(settings)
     savedSettings = settings
     set({
@@ -251,17 +252,27 @@ async function load(): Promise<void> {
 
 let socket: WebSocket | undefined
 
-function connect(): void {
-  if (socket) return
-  socket = new WebSocket(`ws://${location.host}/api/ws`)
-  socket.onmessage = (message) => {
+/** A reconnect must never bind open tabs to a vault chosen by another window. */
+function connect(id: string): boolean {
+  if (api.vaultId && api.vaultId !== id) {
+    showError(new Error('The open vault has changed. Copy any unsaved edits before reloading.'))
+    return false
+  }
+  api.vaultId = id
+  if (socket) return true
+  const connection = new WebSocket(`ws://${location.host}/api/ws?vault=${id}`)
+  socket = connection
+  connection.onmessage = (message) => {
+    if (socket !== connection) return
     const event = parseServerEvent(message.data)
     if (event) onServerEvent(event)
   }
-  socket.onclose = () => {
+  connection.onclose = () => {
+    if (socket !== connection) return
     socket = undefined
     syncLater(1000)
   }
+  return true
 }
 
 let treeTimer: number | undefined
@@ -304,9 +315,10 @@ export async function createVault(parent: string, name: string): Promise<void> {
   await switchVault(() => api.createVault(parent, name))
 }
 
-async function switchVault(open: () => Promise<unknown>): Promise<void> {
+async function switchVault(open: () => Promise<{ id: string }>): Promise<void> {
   try {
-    await open()
+    const { id } = await open()
+    api.vaultId = id
   } catch (error) {
     // The vault that was open may have been closed on the way: if so, nothing
     // is left to go back to, and the user stays where vaults are chosen.
@@ -314,7 +326,11 @@ async function switchVault(open: () => Promise<unknown>): Promise<void> {
     if (state && !state.vault) set({ ...emptyVault, ...state })
     throw error
   }
-  set(emptyVault)
+  clearTimeout(syncTimer)
+  clearTimeout(treeTimer)
+  socket?.close()
+  socket = undefined
+  set({ ...emptyVault, vault: null })
   await sync()
 }
 
