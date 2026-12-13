@@ -102,6 +102,8 @@ describe('on disk', () => {
 
   test('a link whose target is missing is refused rather than written through', async () => {
     await expect(disk.write('dangling.md', 'x')).rejects.toThrow(refused(403, 'Broken link'))
+    await expect(disk.move('notes/a.md', 'dangling.md')).rejects.toThrow(refused(409, 'Already exists'))
+    expect((await lstat(path.join(real, 'dangling.md'))).isSymbolicLink()).toBe(true)
     expect(await readdir(outside)).toEqual(['secret.md'])
   })
 
@@ -112,7 +114,8 @@ describe('on disk', () => {
   })
 
   test('removing or moving a link moves the link, not what it points at', async () => {
-    await disk.move('leak.md', 'moved.md')
+    await symlink(path.join(outside, 'secret.md'), path.join(real, 'movable.md'))
+    await disk.move('movable.md', 'moved.md')
     expect((await lstat(path.join(real, 'moved.md'))).isSymbolicLink()).toBe(true)
     await disk.remove('moved.md')
     expect(await readFile(path.join(outside, 'secret.md'), 'utf8')).toBe('secret')
@@ -140,11 +143,24 @@ describe('on disk', () => {
     await expect(disk.move('notes/a.md', '')).rejects.toThrow(not)
   })
 
-  test('a file racing another create is a conflict', async () => {
-    const results = await Promise.allSettled([disk.create('race.md', 'file'), disk.create('race.md', 'file')])
+  test.each(['file', 'dir'] as const)('two requests to create the same %s conflict', async (type) => {
+    const name = type === 'file' ? 'race.md' : 'race'
+    const results = await Promise.allSettled([disk.create(name, type), disk.create(name, type)])
     const failed = results.filter((r) => r.status === 'rejected')
     expect(failed).toHaveLength(1)
     expect(failed[0]).toMatchObject({ reason: { status: 409 } })
+  })
+
+  test('two moves to the same destination keep both notes', async () => {
+    await disk.write('first.md', 'one')
+    await disk.write('second.md', 'two')
+    const results = await Promise.allSettled([
+      disk.move('first.md', 'notes/target.md'),
+      disk.move('second.md', 'notes/target.md'),
+    ])
+    expect(results).toMatchObject([{ status: 'fulfilled' }, { status: 'rejected', reason: { status: 409 } }])
+    expect(await disk.read('notes/target.md')).toBe('one')
+    expect(await disk.read('second.md')).toBe('two')
   })
 
   test('a rename that only changes case is allowed, and onto another file is not', async () => {
