@@ -16,7 +16,7 @@ import { outExpo } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { noteName, parentOf } from '../../shared/links'
 import { api } from '../api'
-import { newChat, newNote, openNote, setModal, showError, useStore } from '../store'
+import { goHome, newChat, newNote, openNote, setModal, showError } from '../store'
 import { toggleTheme } from '../theme'
 import { Modal } from './Modal'
 
@@ -35,7 +35,7 @@ const commands: Item[] = [
   { title: 'Toggle theme', icon: SunMoon, run: toggleTheme },
   { title: 'Open settings', icon: Settings2, run: () => setModal('settings') },
   { title: 'New chat', icon: PenLine, run: () => void newChat() },
-  { title: 'Open another vault', icon: FolderOpen, run: () => useStore.setState({ phase: 'home' }) },
+  { title: 'Open another vault', icon: FolderOpen, run: () => void goHome() },
 ].map((command) => ({ ...command, key: `command:${command.title}`, group: 'Commands' }))
 
 const modes = [

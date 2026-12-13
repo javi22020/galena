@@ -147,8 +147,8 @@ const noEditor = { flush: async () => true, insert: () => false }
 
 /** Lets the store reach the editor, which lives outside React state. */
 export const editorHooks: {
-  /** Saves pending edits of the note on screen; false if they are still unsaved (the save failed, or a conflict is open). */
-  flush: () => Promise<boolean>
+  /** Saves a tab, by default the note on screen. False if the save failed or a conflict is open. */
+  flush: (id?: number) => Promise<boolean>
   /** Puts text at the cursor of the note on screen; says whether there was one to put it in. */
   insert: (text: string) => boolean
 } = { ...noEditor }
@@ -211,7 +211,7 @@ async function load(): Promise<void> {
   const tabsBefore = new Set(get().tabs.map((tab) => tab.id))
   try {
     const state = await api.state()
-    if (!state.vault) return set({ phase: 'home', ...state })
+    if (!state.vault) return enterHome(state)
     // Listening before loading, so that nothing that happens meanwhile is missed.
     // The chat on screen is stale from here on; its live events wait for its new snapshot.
     set({ chat: null })
@@ -295,6 +295,25 @@ function onServerEvent(event: ServerEvent): void {
 
 // Vault and files
 
+/** Leaving the workspace destroys the editor, including the drafts in background tabs. */
+export async function goHome(): Promise<void> {
+  for (const tab of get().tabs) {
+    if (!(await editorHooks.flush(tab.id))) {
+      // Write failures already show their error.
+      if (tab.conflict) showError(new Error(`Resolve the conflict in ${tab.path} before leaving this vault.`))
+      return
+    }
+  }
+  enterHome()
+}
+
+function enterHome(state?: AppState): void {
+  // Edits can arrive while a save is in flight, or the server can restart without a vault.
+  const pending = get().tabs.find((tab) => tab.dirty)
+  if (pending) return showError(new Error(`${pending.path} still has unsaved edits.`))
+  set({ phase: 'home', ...state })
+}
+
 export async function openVault(path: string): Promise<void> {
   await switchVault(() => api.openVault(path))
 }
@@ -341,17 +360,18 @@ export function openNote(path: string, line?: number): void {
 }
 
 export async function closeTab(id: number): Promise<void> {
-  // Edits that could not be saved stay on screen rather than being thrown away.
-  if (get().active === id && !(await editorHooks.flush())) {
-    // A failed write has already shown its error; a conflict has not.
-    if (get().tabs.find((t) => t.id === id)?.conflict) {
-      showError(new Error('This note has a conflict to resolve before it can be closed.'))
-    }
-    return
-  }
+  // Even a background tab may still be saving, or waiting for a conflict to be resolved.
+  const saved = await editorHooks.flush(id)
   const { tabs, active } = get()
   const index = tabs.findIndex((t) => t.id === id)
   if (index < 0) return
+  const tab = tabs[index]!
+  // Another edit may have arrived while the previous version was being written.
+  if (!saved || tab.dirty) {
+    if (tab.conflict) showError(new Error('This note has a conflict to resolve before it can be closed.'))
+    else if (saved) showError(new Error('This note still has unsaved edits.'))
+    return
+  }
   const rest = tabs.filter((t) => t.id !== id)
   const neighbour = rest[Math.min(index, rest.length - 1)]
   set({ tabs: rest, active: active === id ? (neighbour?.id ?? null) : active })

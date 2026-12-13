@@ -43,7 +43,7 @@ export class NoteEditor {
   private saveTimer?: number
   private writes = serial()
   private unsubscribe: (() => void)[]
-  private hooks: typeof editorHooks = { flush: () => this.save(), insert: (text) => this.insert(text) }
+  private hooks: typeof editorHooks = { flush: (id) => this.save(id), insert: (text) => this.insert(text) }
 
   constructor(parent: HTMLElement) {
     this.view = new EditorView({ parent })
@@ -65,6 +65,7 @@ export class NoteEditor {
 
   destroy(): void {
     void this.save()
+    this.wanted = null
     releaseEditor(this.hooks)
     for (const unsubscribe of this.unsubscribe) unsubscribe()
     this.view.destroy()
@@ -78,12 +79,11 @@ export class NoteEditor {
   }
 
   /**
-   * Writes the note on screen to disk if it has unsaved edits. False if they
+   * Writes the requested tab (by default the one on screen). False if edits
    * are still unsaved: the write failed, or a conflict has to be settled first.
    */
-  save(): Promise<boolean> {
-    clearTimeout(this.saveTimer)
-    const id = this.shown
+  save(id = this.shown): Promise<boolean> {
+    if (id === this.shown) clearTimeout(this.saveTimer)
     // After the writes still under way: until they land, what is on disk is not known.
     return id === null ? Promise.resolve(true) : this.writes(() => this.write(id))
   }
@@ -157,6 +157,8 @@ export class NoteEditor {
     if (id === null || !tab) return
 
     if (!this.states.has(id)) {
+      // The old tab is already parked. Edits to the view now would belong to neither tab.
+      this.view.setState(EditorState.create({ extensions: [EditorState.readOnly.of(true), EditorView.editable.of(false)] }))
       let content: string
       try {
         content = await api.read(tab.path)
