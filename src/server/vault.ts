@@ -21,6 +21,8 @@ export class Vault {
 
   /** The vault's folder with every link on its way resolved, to tell where links lead. */
   private readonly realRoot: string
+  // HTTP and agent saves share a queue, including paths that alias the same file.
+  private readonly writes = serial()
 
   private constructor(root: string, realRoot: string) {
     this.root = root
@@ -145,10 +147,12 @@ export class Vault {
     return readFile(await this.checked(rel))
   }
 
-  async write(rel: string, content: string): Promise<void> {
-    const abs = await this.checked(rel)
-    await mkdir(path.dirname(abs), { recursive: true })
-    await writeFile(abs, content)
+  write(rel: string, content: string): Promise<void> {
+    return this.writes(async () => {
+      const abs = await this.checked(rel)
+      await mkdir(path.dirname(abs), { recursive: true })
+      await writeFile(abs, content)
+    })
   }
 
   create(rel: string, type: NewEntryType): Promise<void> {

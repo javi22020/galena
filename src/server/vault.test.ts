@@ -185,6 +185,23 @@ describe('on disk', () => {
     expect(kept.filter((name) => name.endsWith('-x.md'))).toHaveLength(2)
   })
 
+  test('overlapping saves through different paths leave the complete last note', async () => {
+    await disk.write('notes/concurrent.md', 'original')
+    const first = 'a'.repeat(3 * 1024 * 1024)
+    await Promise.all([disk.write('notes/concurrent.md', first), disk.write('inside/concurrent.md', 'last')])
+    const saved = await disk.read('notes/concurrent.md')
+    expect(saved.length).toBe(4)
+    expect(saved).toBe('last')
+  })
+
+  test('a failed save does not prevent the next one', async () => {
+    const failed = disk.write('dangling.md', 'cannot write through a broken link')
+    const next = disk.write('notes/after.md', 'saved')
+    await expect(failed).rejects.toThrow(refused(403, 'Broken link'))
+    await next
+    expect(await disk.read('notes/after.md')).toBe('saved')
+  })
+
   test('notes are listed whatever the case of their extension', async () => {
     await disk.write('Upper.MD', 'x')
     expect((await disk.list()).map((e) => e.path)).toContain('Upper.MD')
