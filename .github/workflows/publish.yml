@@ -4,16 +4,18 @@ on:
   push:
     tags: ['v*']
 
-permissions:
-  contents: read
-  id-token: write # npm trusted publishing and provenance
-
 jobs:
   publish:
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing and provenance
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
     runs-on: ubuntu-latest
     environment: npm
     steps:
       - uses: actions/checkout@v7
+        id: checkout
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -31,3 +33,23 @@ jobs:
       - run: pnpm typecheck
       # prepack runs the build
       - run: npm stage publish --provenance --access public
+
+  draft:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Draft release notes while npm approval is pending
+        run: node .github/release.mjs draft
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STAGED_COMMIT: ${{ needs.publish.outputs.commit }}
